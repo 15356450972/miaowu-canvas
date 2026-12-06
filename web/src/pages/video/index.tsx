@@ -1,0 +1,1100 @@
+import { ArrowLeft, ArrowRight, BookOpen, CheckSquare, ClipboardPaste, Download, FolderPlus, History, LoaderCircle, Music, Plus, SlidersHorizontal, Sparkles, Trash2, Upload, VideoIcon } from "lucide-react";
+import { useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { App, Button, Checkbox, Drawer, Dropdown, Empty, Input, Modal, Tag, Typography } from "antd";
+import localforage from "localforage";
+import { nanoid } from "nanoid";
+import { saveAs } from "file-saver";
+import { useTranslation } from "react-i18next";
+
+import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
+import { ModelPicker } from "@/components/model-picker";
+import { PromptSelectDialog } from "@/components/prompts/prompt-select-dialog";
+import { VideoSettingsPanel, normalizeVideoResolutionValue, normalizeVideoSizeValue, videoModeLabel, videoSizeLabel } from "@/components/video-settings-panel";
+import { canvasThemes } from "@/lib/canvas-theme";
+import { clampVideoSeconds } from "@/lib/media-size";
+import { formatBytes, formatDuration } from "@/lib/image-utils";
+import { deleteStoredMedia, resolveMediaUrl, uploadMediaFile } from "@/services/file-storage";
+import { resolveImageUrl, uploadImage } from "@/services/image-storage";
+import { createVideoGenerationTask, storeGeneratedVideo, waitForVideoGenerationTask, type VideoGenerationTask } from "@/services/api/video";
+import { useAssetStore } from "@/stores/use-asset-store";
+import { useWorkbenchAgentStore } from "@/stores/use-workbench-agent-store";
+import { boolConfig, modelOptionLabel, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
+import { useThemeStore } from "@/stores/use-theme-store";
+import type { ReferenceImage } from "@/types/image";
+import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
+import i18n from "@/i18n";
+
+const MAX_IMAGE_REFS = 9;
+const MAX_VIDEO_REFS = 3;
+const MAX_AUDIO_REFS = 3;
+const MAX_IMAGE_BYTES = 30 * 1024 * 1024;
+const MAX_VIDEO_BYTES = 200 * 1024 * 1024;
+const MAX_AUDIO_BYTES = 15 * 1024 * 1024;
+const MIN_AUDIO_MS = 2000;
+const MAX_AUDIO_MS = 15000;
+const MAX_AUDIO_TOTAL_MS = 15000;
+
+type GeneratedVideo = {
+    id: string;
+    url: string;
+    storageKey: string;
+    durationMs: number;
+    width: number;
+    height: number;
+    bytes: number;
+    mimeType: string;
+    taskId?: string;
+};
+
+type GenerationResult = {
+    id: string;
+    status: "pending" | "success" | "failed";
+    video?: GeneratedVideo;
+    error?: string;
+    taskId?: string;
+};
+
+type GenerationLog = {
+    id: string;
+    createdAt: number;
+    title: string;
+    prompt: string;
+    time: string;
+    model: string;
+    config: GenerationLogConfig;
+    references: ReferenceImage[];
+    videoReferences: ReferenceVideo[];
+    audioReferences: ReferenceAudio[];
+    durationMs: number;
+    size: string;
+    resolution: string;
+    seconds: string;
+    status: "pending" | "success" | "failed";
+    task?: VideoGenerationTask;
+    video?: GeneratedVideo;
+    error?: string;
+};
+
+type GenerationLogConfig = Pick<AiConfig, "model" | "videoModel" | "size" | "vquality" | "videoSeconds" | "videoGenerateAudio" | "videoWatermark" | "videoMode">;
+
+type UpdateAiConfig = <K extends keyof AiConfig>(key: K, value: AiConfig[K]) => void;
+
+const LOG_STORE_KEY = "infinite-canvas:video_generation_logs";
+const logStore = localforage.createInstance({ name: "infinite-canvas", storeName: "video_generation_logs" });
+
+export default function VideoPage() {
+    const { message } = App.useApp();
+    const { t } = useTranslation();
+    const imageInputRef = useRef<HTMLInputElement>(null);
+    const videoInputRef = useRef<HTMLInputElement>(null);
+    const audioInputRef = useRef<HTMLInputElement>(null);
+    const dragDepthRef = useRef({ image: 0, video: 0, audio: 0 });
+    const activeLogIdsRef = useRef<Set<string>>(new Set());
+    const config = useConfigStore((state) => state.config);
+    const effectiveConfig = useEffectiveConfig();
+    const updateConfig = useConfigStore((state) => state.updateConfig);
+    const isAiConfigReady = useConfigStore((state) => state.isAiConfigReady);
+    const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
+    const addAsset = useAssetStore((state) => state.addAsset);
+    const [prompt, setPrompt] = useState("");
+    const [references, setReferences] = useState<ReferenceImage[]>([]);
+    const [videoReferences, setVideoReferences] = useState<ReferenceVideo[]>([]);
+    const [audioReferences, setAudioReferences] = useState<ReferenceAudio[]>([]);
+    const [results, setResults] = useState<GenerationResult[]>([]);
+    const [logs, setLogs] = useState<GenerationLog[]>([]);
+    const [running, setRunning] = useState(false);
+    const [logsOpen, setLogsOpen] = useState(false);
+    const [settingsOpen, setSettingsOpen] = useState(false);
+    const [promptDialogOpen, setPromptDialogOpen] = useState(false);
+    const [assetPickerOpen, setAssetPickerOpen] = useState(false);
+    const [startedAt, setStartedAt] = useState(0);
+    const [elapsedMs, setElapsedMs] = useState(0);
+    const [selectedLogIds, setSelectedLogIds] = useState<string[]>([]);
+    const [previewLog, setPreviewLog] = useState<GenerationLog | null>(null);
+    const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
+    const [dragTarget, setDragTarget] = useState<"image" | "video" | "audio" | null>(null);
+    const [autoRunToken, setAutoRunToken] = useState(0);
+    const videoCommand = useWorkbenchAgentStore((state) => state.videoCommand);
+    const clearVideoCommand = useWorkbenchAgentStore((state) => state.clearVideoCommand);
+    const updateAgentTask = useWorkbenchAgentStore((state) => state.updateTask);
+    const processedCommandRef = useRef(0);
+    const agentTaskIdRef = useRef<string | undefined>(undefined);
+
+    const model = effectiveConfig.videoModel || effectiveConfig.model;
+    const canGenerate = Boolean(prompt.trim());
+
+    useEffect(() => {
+        if (!running || !startedAt) return;
+        const timer = window.setInterval(() => setElapsedMs(performance.now() - startedAt), 1000);
+        return () => window.clearInterval(timer);
+    }, [running, startedAt]);
+
+    useEffect(() => {
+        void refreshLogs();
+    }, []);
+
+    const addMediaFiles = async (files?: FileList | null) => {
+        const selectedFiles = Array.from(files || []);
+        if (!selectedFiles.length) return;
+        const imageFiles = selectedFiles.filter((file) => file.type.startsWith("image/"));
+        const videoFiles = selectedFiles.filter(isVideoFile);
+        const audioFiles = selectedFiles.filter(isAudioFile);
+        if (selectedFiles.length > imageFiles.length + videoFiles.length + audioFiles.length) message.warning(t("videoWorkbench.unsupportedFiles"));
+        if (imageFiles.some((file) => file.size > MAX_IMAGE_BYTES)) message.warning(t("videoWorkbench.imageTooLarge"));
+        if (videoFiles.some((file) => file.size > MAX_VIDEO_BYTES)) message.warning(t("videoWorkbench.videoTooLarge"));
+        if (audioFiles.some((file) => file.size > MAX_AUDIO_BYTES)) message.warning(t("videoWorkbench.audioTooLarge"));
+
+        const nextImages = await Promise.all(
+            imageFiles
+                .filter((file) => file.size <= MAX_IMAGE_BYTES)
+                .slice(0, Math.max(0, MAX_IMAGE_REFS - references.length))
+                .map(async (file) => {
+                    const image = await uploadImage(file);
+                    return { id: nanoid(), name: file.name, type: image.mimeType, dataUrl: image.url, storageKey: image.storageKey };
+                }),
+        );
+        if (nextImages.length) setReferences((value) => [...value, ...nextImages].slice(0, MAX_IMAGE_REFS));
+
+        const nextVideos = await Promise.all(
+            videoFiles
+                .filter((file) => file.size <= MAX_VIDEO_BYTES)
+                .slice(0, Math.max(0, MAX_VIDEO_REFS - videoReferences.length))
+                .map(async (file) => {
+                    const stored = await uploadMediaFile(file, "video");
+                    return { id: nanoid(), name: file.name, type: stored.mimeType, url: stored.url, storageKey: stored.storageKey, bytes: stored.bytes, width: stored.width, height: stored.height, durationMs: stored.durationMs };
+                }),
+        );
+        if (nextVideos.length) setVideoReferences((value) => [...value, ...nextVideos].slice(0, MAX_VIDEO_REFS));
+
+        const acceptedAudios: ReferenceAudio[] = [];
+        let audioBudget = Math.max(0, MAX_AUDIO_TOTAL_MS - audioReferences.reduce((sum, item) => sum + (item.durationMs || 0), 0));
+        let audioDurationInvalid = false;
+        for (const file of audioFiles.filter((item) => item.size <= MAX_AUDIO_BYTES)) {
+            if (acceptedAudios.length >= Math.max(0, MAX_AUDIO_REFS - audioReferences.length)) break;
+            const stored = await uploadMediaFile(file, "audio");
+            const durationMs = stored.durationMs || 0;
+            if (durationMs < MIN_AUDIO_MS || durationMs > MAX_AUDIO_MS || durationMs > audioBudget) {
+                if (stored.storageKey) void deleteStoredMedia([stored.storageKey]);
+                audioDurationInvalid = true;
+                continue;
+            }
+            audioBudget -= durationMs;
+            acceptedAudios.push({ id: nanoid(), name: file.name, type: stored.mimeType, url: stored.url, storageKey: stored.storageKey, durationMs });
+        }
+        if (audioDurationInvalid) message.warning(t("videoWorkbench.audioDurationInvalid"));
+        if (acceptedAudios.length) setAudioReferences((value) => [...value, ...acceptedAudios].slice(0, MAX_AUDIO_REFS));
+    };
+
+    const handleTrayDragEnter = (kind: "image" | "video" | "audio") => (event: DragEvent<HTMLDivElement>) => {
+        event.preventDefault();
+        dragDepthRef.current[kind] += 1;
+        if (event.dataTransfer.types.includes("Files")) setDragTarget(kind);
+    };
+
+    const handleTrayDragLeave = (kind: "image" | "video" | "audio") => (event: DragEvent<HTMLDivElement>) => {
+        event.preventDefault();
+        dragDepthRef.current[kind] = Math.max(0, dragDepthRef.current[kind] - 1);
+        if (!dragDepthRef.current[kind] && dragTarget === kind) setDragTarget(null);
+    };
+
+    const handleTrayDrop = (kind: "image" | "video" | "audio") => (event: DragEvent<HTMLDivElement>) => {
+        event.preventDefault();
+        dragDepthRef.current[kind] = 0;
+        setDragTarget(null);
+        void addMediaFiles(event.dataTransfer.files);
+    };
+
+    const addReferencesFromClipboard = async () => {
+        try {
+            const items = await navigator.clipboard.read();
+            const blobs = await Promise.all(items.flatMap((item) => item.types.filter((type) => type.startsWith("image/")).map((type) => item.getType(type))));
+            if (!blobs.length) {
+                message.error(t("videoWorkbench.clipboardEmpty"));
+                return;
+            }
+            const nextReferences = await Promise.all(
+                blobs.slice(0, MAX_IMAGE_REFS - references.length).map(async (blob, index) => {
+                    const image = await uploadImage(blob);
+                    return { id: nanoid(), name: `clipboard-${index + 1}.png`, type: image.mimeType, dataUrl: image.url, storageKey: image.storageKey };
+                }),
+            );
+            setReferences((value) => [...value, ...nextReferences].slice(0, MAX_IMAGE_REFS));
+            message.success(t("videoWorkbench.clipboardAdded", { count: nextReferences.length }));
+        } catch {
+            message.error(t("videoWorkbench.clipboardEmpty"));
+        }
+    };
+    const generate = async () => {
+        const agentTaskId = agentTaskIdRef.current;
+        agentTaskIdRef.current = undefined;
+        const snapshot = buildRequestSnapshot();
+        if (!snapshot) {
+            if (agentTaskId) updateAgentTask(agentTaskId, { status: "failed", error: t("videoWorkbench.invalidParams") });
+            return;
+        }
+        setElapsedMs(0);
+        setRunning(true);
+        if (agentTaskId) updateAgentTask(agentTaskId, { status: "running", error: undefined });
+        setPreviewLog(null);
+        const resultId = nanoid();
+        setResults((current) => [...current.filter((item) => item.status === "pending"), { id: resultId, status: "pending" }]);
+        const batchStartedAt = performance.now();
+        setStartedAt(batchStartedAt);
+        try {
+            const task = await createVideoGenerationTask(snapshot.config, snapshot.text, snapshot.references, { videos: snapshot.videoReferences, audios: snapshot.audioReferences });
+            const log = buildLog({ id: resultId, prompt: snapshot.text, model, config: snapshot.config, references: snapshot.references, videoReferences: snapshot.videoReferences, audioReferences: snapshot.audioReferences, durationMs: 0, status: "pending", task });
+            setResults((current) => current.map((item) => (item.id === resultId ? { ...item, taskId: task.id } : item)));
+            await saveLog(log, false);
+            void pollGenerationLog(log, snapshot.config, agentTaskId);
+        } catch (error) {
+            const errorMessage = error instanceof Error ? error.message : t("workbench.generationFailed");
+            setResults((current) => current.map((item) => (item.id === resultId ? { ...item, status: "failed", error: errorMessage } : item)));
+            if (agentTaskId) updateAgentTask(agentTaskId, { status: "failed", successCount: 0, failCount: 1, error: errorMessage });
+            await saveLog(buildLog({ prompt: snapshot.text, model, config: snapshot.config, references: snapshot.references, videoReferences: snapshot.videoReferences, audioReferences: snapshot.audioReferences, durationMs: performance.now() - batchStartedAt, status: "failed", error: errorMessage }));
+            message.error(errorMessage);
+            setRunning(false);
+        }
+    };
+
+    // Handle video-generation commands from the Agent panel by setting the prompt and optionally starting generation.
+    useEffect(() => {
+        if (!videoCommand || videoCommand.nonce === processedCommandRef.current) return;
+        processedCommandRef.current = videoCommand.nonce;
+        clearVideoCommand();
+        if (typeof videoCommand.prompt === "string") setPrompt(videoCommand.prompt);
+        if (videoCommand.run && running) {
+            if (videoCommand.taskId) updateAgentTask(videoCommand.taskId, { status: "failed", error: t("videoWorkbench.busy") });
+            return;
+        }
+        if (videoCommand.run) {
+            agentTaskIdRef.current = videoCommand.taskId;
+            setAutoRunToken((value) => value + 1);
+        }
+    }, [videoCommand, clearVideoCommand, running, updateAgentTask]);
+
+    useEffect(() => {
+        if (!autoRunToken) return;
+        void generate();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [autoRunToken]);
+
+    const buildRequestSnapshot = () => {
+        const text = prompt.trim();
+        if (!text) {
+            message.error(t("videoWorkbench.promptRequired"));
+            return null;
+        }
+        if (!isAiConfigReady(effectiveConfig, model)) {
+            message.warning(t("workbench.configFirst"));
+            openConfigDialog(true);
+            return null;
+        }
+        return { text, config: buildVideoConfig(effectiveConfig, model), references: [...references], videoReferences: [...videoReferences], audioReferences: [...audioReferences] };
+    };
+
+    const retryResult = () => {
+        void generate();
+    };
+
+    const downloadVideo = (video: GeneratedVideo) => {
+        saveAs(video.url, "video.mp4");
+    };
+
+    const saveResultToAssets = (video: GeneratedVideo) => {
+        addAsset({
+            kind: "video",
+            title: t("videoWorkbench.resultTitle"),
+            coverUrl: "",
+            tags: [],
+            source: t("videoWorkbench.source"),
+            data: { url: video.url, storageKey: video.storageKey, width: video.width, height: video.height, bytes: video.bytes, mimeType: video.mimeType },
+            metadata: { source: "video-page", prompt },
+        });
+        message.success(t("common.addedToAssets"));
+    };
+
+    const insertPickedAsset = async (payload: InsertAssetPayload) => {
+        if (payload.kind === "text") {
+            setPrompt(payload.content);
+        } else if (payload.kind === "image") {
+            const stored = await uploadImage(payload.dataUrl);
+            setReferences((value) => [...value, { id: nanoid(), name: payload.title, type: stored.mimeType, dataUrl: stored.url, storageKey: stored.storageKey }].slice(0, MAX_IMAGE_REFS));
+        } else if (payload.kind === "video") {
+            setVideoReferences((value) => [...value, { id: nanoid(), name: payload.title, type: "video/mp4", url: payload.url, storageKey: payload.storageKey, width: payload.width, height: payload.height }].slice(0, MAX_VIDEO_REFS));
+        }
+        setAssetPickerOpen(false);
+    };
+
+    const createSession = () => {
+        setPrompt("");
+        setReferences([]);
+        setVideoReferences([]);
+        setAudioReferences([]);
+        setSelectedLogIds([]);
+        setPreviewLog(null);
+    };
+
+    const deleteSelectedLogs = () => {
+        const mediaKeys = logs
+            .filter((log) => selectedLogIds.includes(log.id))
+            .flatMap((log) => [log.video?.storageKey, ...(log.videoReferences || []).map((item) => item.storageKey), ...(log.audioReferences || []).map((item) => item.storageKey)])
+            .filter((key): key is string => Boolean(key));
+        void Promise.all([deleteStoredMedia(mediaKeys), ...selectedLogIds.map((id) => logStore.removeItem(id))]).then(() => refreshLogs());
+        if (previewLog && selectedLogIds.includes(previewLog.id)) setPreviewLog(null);
+        setSelectedLogIds([]);
+        setDeleteConfirmOpen(false);
+    };
+
+    const saveLog = async (log: GenerationLog, resumePending = true) => {
+        await logStore.setItem(log.id, serializeLog(log));
+        await refreshLogs(resumePending);
+    };
+
+    const refreshLogs = async (resumePending = true) => {
+        const nextLogs = await readStoredLogs();
+        setLogs(nextLogs);
+        if (resumePending) resumePendingLogs(nextLogs);
+        return nextLogs;
+    };
+
+    const resumePendingLogs = (items: GenerationLog[]) => {
+        for (const log of items) {
+            if (log.status === "pending" && log.task) void pollGenerationLog(log);
+        }
+    };
+
+    const pollGenerationLog = async (log: GenerationLog, configOverride?: AiConfig, agentTaskId?: string) => {
+        if (!log.task || activeLogIdsRef.current.has(log.id)) return;
+        activeLogIdsRef.current.add(log.id);
+        setRunning(true);
+        setStartedAt((value) => value || performance.now());
+        setResults((value) => (value.some((item) => item.id === log.id) ? value.map((item) => (item.id === log.id ? { ...item, taskId: item.taskId || log.task?.id } : item)) : [...value, { id: log.id, status: "pending", taskId: log.task?.id }]));
+        const taskConfig = buildVideoConfig({ ...effectiveConfig, ...log.config }, log.task.model || log.model);
+        try {
+            const result = await waitForVideoGenerationTask(configOverride || taskConfig, log.task);
+            const stored = await storeGeneratedVideo(result);
+            const nextVideo: GeneratedVideo = {
+                id: nanoid(),
+                url: stored.url,
+                storageKey: stored.storageKey,
+                durationMs: Date.now() - log.createdAt,
+                width: stored.width || 1280,
+                height: stored.height || 720,
+                bytes: stored.bytes,
+                mimeType: stored.mimeType,
+                taskId: log.task.id,
+            };
+            setResults((value) => (value.some((item) => item.id === log.id) ? value.map((item) => (item.id === log.id ? { id: log.id, status: "success", video: nextVideo, taskId: log.task.id } : item)) : [...value, { id: log.id, status: "success", video: nextVideo, taskId: log.task.id }]));
+            if (agentTaskId) updateAgentTask(agentTaskId, { status: "succeeded", successCount: 1, failCount: 0, error: undefined });
+            await saveLog({ ...log, status: "success", durationMs: nextVideo.durationMs, video: nextVideo, error: undefined });
+            message.success(t("videoWorkbench.generated"));
+        } catch (error) {
+            const errorMessage = error instanceof Error ? error.message : t("workbench.generationFailed");
+            setResults((value) => (value.some((item) => item.id === log.id) ? value.map((item) => (item.id === log.id ? { ...item, status: "failed", error: errorMessage, taskId: item.taskId || log.task?.id } : item)) : [...value, { id: log.id, status: "failed", error: errorMessage, taskId: log.task?.id }]));
+            if (agentTaskId) updateAgentTask(agentTaskId, { status: "failed", successCount: 0, failCount: 1, error: errorMessage });
+            await saveLog({ ...log, status: "failed", durationMs: Date.now() - log.createdAt, error: errorMessage });
+            message.error(errorMessage);
+        } finally {
+            activeLogIdsRef.current.delete(log.id);
+            if (!activeLogIdsRef.current.size) {
+                setRunning(false);
+                setStartedAt(0);
+            }
+        }
+    };
+
+    const previewGenerationLog = (log: GenerationLog) => {
+        setPreviewLog(log);
+        setLogsOpen(false);
+        setPrompt(log.prompt);
+        setReferences(log.references || []);
+        setVideoReferences(log.videoReferences || []);
+        setAudioReferences(log.audioReferences || []);
+        if (log.config.videoModel || log.model) updateConfig("videoModel", log.config.videoModel || log.model);
+        if (log.config.size) updateConfig("size", log.config.size);
+        if (log.config.vquality) updateConfig("vquality", log.config.vquality);
+        if (log.config.videoSeconds) updateConfig("videoSeconds", log.config.videoSeconds);
+        if (log.config.videoGenerateAudio) updateConfig("videoGenerateAudio", log.config.videoGenerateAudio);
+        if (log.config.videoWatermark) updateConfig("videoWatermark", log.config.videoWatermark);
+        if (log.config.videoMode) updateConfig("videoMode", log.config.videoMode);
+    };
+
+    const liveResults = previewLog ? results.filter((item) => item.status === "pending" && item.id !== previewLog.id) : results;
+    const previewResults: GenerationResult[] = previewLog
+        ? [
+              previewLog.status === "pending"
+                  ? { id: previewLog.id, status: "pending", taskId: previewLog.task?.id }
+                  : previewLog.video
+                    ? { id: previewLog.video.id, status: "success", video: { ...previewLog.video, taskId: previewLog.video.taskId || previewLog.task?.id }, taskId: previewLog.video.taskId || previewLog.task?.id }
+                    : { id: previewLog.id, status: "failed", error: previewLog.error || t("workbench.generationFailed"), taskId: previewLog.task?.id },
+          ]
+        : [];
+    const hasVisibleResults = liveResults.length > 0 || previewResults.length > 0;
+
+    const renderVideoResult = (result: GenerationResult) => {
+        if (result.status === "success" && result.video) return <ResultVideoCard key={result.id} video={result.video} taskId={result.video.taskId || result.taskId} onDownload={downloadVideo} onSaveAsset={saveResultToAssets} />;
+        if (result.status === "failed") return <FailedVideoCard key={result.id} error={result.error || t("workbench.generationFailed")} taskId={result.taskId} onRetry={retryResult} />;
+        return <PendingVideoCard key={result.id} taskId={result.taskId} />;
+    };
+
+    return (
+        <div className="flex h-full flex-col overflow-hidden bg-stone-50 text-stone-900 dark:bg-stone-950 dark:text-stone-100">
+            <main className="grid min-h-0 flex-1 grid-cols-1 gap-3 overflow-y-auto p-3 lg:grid-cols-[300px_minmax(0,1fr)] lg:overflow-hidden xl:grid-cols-[320px_minmax(0,1fr)]">
+                <aside className="thin-scrollbar hidden min-h-0 overflow-y-auto rounded-lg border border-stone-200 bg-card p-4 shadow-sm dark:border-stone-800 lg:block">
+                    <LogPanel logs={logs} selectedLogIds={selectedLogIds} activeLogId={previewLog?.id} onSelectedLogIdsChange={setSelectedLogIds} onCreateSession={createSession} onDeleteSelected={() => setDeleteConfirmOpen(true)} onPreviewLog={previewGenerationLog} />
+                </aside>
+
+                <section className="grid gap-3 lg:min-h-0 lg:overflow-hidden xl:grid-cols-[420px_minmax(0,1fr)]">
+                    <div className="thin-scrollbar flex flex-col rounded-lg border border-stone-200 bg-card p-4 shadow-sm dark:border-stone-800 lg:min-h-0 lg:overflow-y-auto">
+                        <div className="flex items-start justify-between gap-3">
+                            <h1 className="text-2xl font-semibold text-stone-950 dark:text-stone-100">{t("videoWorkbench.title")}</h1>
+                            <div className="flex shrink-0 gap-2 lg:hidden">
+                                <Button icon={<History className="size-4" />} onClick={() => setLogsOpen(true)}>
+                                    {t("workbench.logs")}
+                                </Button>
+                                <Button icon={<SlidersHorizontal className="size-4" />} onClick={() => setSettingsOpen(true)}>
+                                    {t("workbench.settings")}
+                                </Button>
+                            </div>
+                        </div>
+
+                        <div className="mt-6 space-y-5">
+                            <div>
+                                <div className="mb-2 flex items-center justify-between gap-3">
+                                    <span className="text-base font-semibold">{t("workbench.prompt")}</span>
+                                    <div className="flex gap-2">
+                                        <Button size="small" icon={<BookOpen className="size-3.5" />} onClick={() => setPromptDialogOpen(true)}>
+                                            {t("workbench.viewPrompts")}
+                                        </Button>
+                                        <Button size="small" icon={<FolderPlus className="size-3.5" />} onClick={() => setAssetPickerOpen(true)}>
+                                            {t("workbench.viewAssets")}
+                                        </Button>
+                                    </div>
+                                </div>
+                                <Input.TextArea value={prompt} onChange={(event) => setPrompt(event.target.value)} rows={7} placeholder={t("videoWorkbench.promptPlaceholder")} />
+                            </div>
+
+                            <ReferenceTray
+                                title={t("videoWorkbench.references")}
+                                dragging={dragTarget === "image"}
+                                empty={dragTarget === "image" ? t("videoWorkbench.dropReferences") : t("videoWorkbench.noImages")}
+                                extra={
+                                    <>
+                                        <Button size="small" icon={<ClipboardPaste className="size-3.5" />} onClick={() => void addReferencesFromClipboard()}>
+                                            {t("workbench.clipboard")}
+                                        </Button>
+                                        <Button size="small" icon={<Upload className="size-3.5" />} onClick={() => imageInputRef.current?.click()}>
+                                            {t("workbench.upload")}
+                                        </Button>
+                                    </>
+                                }
+                                onDragEnter={handleTrayDragEnter("image")}
+                                onDragLeave={handleTrayDragLeave("image")}
+                                onDrop={handleTrayDrop("image")}
+                            >
+                                {references.map((item, index) => (
+                                    <div key={item.id} className="group relative size-20 shrink-0 overflow-hidden rounded-md border border-stone-200 dark:border-stone-800">
+                                        <img src={item.dataUrl} alt={item.name} className="size-full object-cover" />
+                                        <span className="absolute left-1 top-1 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white">{index + 1}</span>
+                                        <ReferenceOrderButtons index={index} total={references.length} onMove={(offset) => setReferences((value) => moveListItem(value, index, offset))} />
+                                        <button type="button" className="absolute right-1 top-1 hidden size-6 items-center justify-center rounded bg-black/60 text-white group-hover:flex" onClick={() => setReferences((value) => value.filter((ref) => ref.id !== item.id))} aria-label={t("videoWorkbench.removeImage")}>
+                                            <Trash2 className="size-3.5" />
+                                        </button>
+                                    </div>
+                                ))}
+                            </ReferenceTray>
+
+                            <ReferenceTray
+                                title={t("videoWorkbench.videoReferences")}
+                                dragging={dragTarget === "video"}
+                                empty={dragTarget === "video" ? t("videoWorkbench.dropReferences") : t("videoWorkbench.noVideos")}
+                                extra={
+                                    <Button size="small" icon={<Upload className="size-3.5" />} onClick={() => videoInputRef.current?.click()}>
+                                        {t("workbench.upload")}
+                                    </Button>
+                                }
+                                onDragEnter={handleTrayDragEnter("video")}
+                                onDragLeave={handleTrayDragLeave("video")}
+                                onDrop={handleTrayDrop("video")}
+                            >
+                                {videoReferences.map((item, index) => (
+                                    <div key={item.id} className="group relative size-20 shrink-0 overflow-hidden rounded-md border border-stone-200 dark:border-stone-800">
+                                        <video src={item.url} muted className="size-full object-cover" />
+                                        <span className="absolute left-1 top-1 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white">{index + 1}</span>
+                                        <ReferenceOrderButtons index={index} total={videoReferences.length} onMove={(offset) => setVideoReferences((value) => moveListItem(value, index, offset))} />
+                                        <button
+                                            type="button"
+                                            className="absolute right-1 top-1 hidden size-6 items-center justify-center rounded bg-black/60 text-white group-hover:flex"
+                                            onClick={() => {
+                                                if (item.storageKey) void deleteStoredMedia([item.storageKey]);
+                                                setVideoReferences((value) => value.filter((ref) => ref.id !== item.id));
+                                            }}
+                                            aria-label={t("videoWorkbench.removeVideo")}
+                                        >
+                                            <Trash2 className="size-3.5" />
+                                        </button>
+                                    </div>
+                                ))}
+                            </ReferenceTray>
+
+                            <ReferenceTray
+                                title={t("videoWorkbench.audioReferences")}
+                                dragging={dragTarget === "audio"}
+                                empty={dragTarget === "audio" ? t("videoWorkbench.dropReferences") : t("videoWorkbench.noAudio")}
+                                extra={
+                                    <Button size="small" icon={<Upload className="size-3.5" />} onClick={() => audioInputRef.current?.click()}>
+                                        {t("workbench.upload")}
+                                    </Button>
+                                }
+                                onDragEnter={handleTrayDragEnter("audio")}
+                                onDragLeave={handleTrayDragLeave("audio")}
+                                onDrop={handleTrayDrop("audio")}
+                            >
+                                {audioReferences.map((item, index) => (
+                                    <div key={item.id} className="group relative flex size-20 shrink-0 flex-col items-center justify-center gap-1 overflow-hidden rounded-md border border-stone-200 bg-stone-50 px-1 text-center dark:border-stone-800 dark:bg-stone-900">
+                                        <Music className="size-5 text-stone-500" />
+                                        <span className="w-full truncate text-[10px] text-stone-500">{item.durationMs ? formatDuration(item.durationMs) : item.name}</span>
+                                        <span className="absolute left-1 top-1 rounded bg-black/60 px-1.5 py-0.5 text-[10px] font-medium text-white">{index + 1}</span>
+                                        <ReferenceOrderButtons index={index} total={audioReferences.length} onMove={(offset) => setAudioReferences((value) => moveListItem(value, index, offset))} />
+                                        <button
+                                            type="button"
+                                            className="absolute right-1 top-1 hidden size-6 items-center justify-center rounded bg-black/60 text-white group-hover:flex"
+                                            onClick={() => {
+                                                if (item.storageKey) void deleteStoredMedia([item.storageKey]);
+                                                setAudioReferences((value) => value.filter((ref) => ref.id !== item.id));
+                                            }}
+                                            aria-label={t("videoWorkbench.removeAudio")}
+                                        >
+                                            <Trash2 className="size-3.5" />
+                                        </button>
+                                    </div>
+                                ))}
+                            </ReferenceTray>
+
+                            <div className="flex items-center justify-between rounded-lg border border-stone-200 bg-stone-50 px-3 py-2 text-sm dark:border-stone-800 dark:bg-stone-900 sm:hidden">
+                                <span className="truncate text-stone-500 dark:text-stone-400">
+                                    {modelOptionLabel(effectiveConfig, model)} · {normalizeResolution(effectiveConfig.vquality)}p · {videoSizeLabel(effectiveConfig.size)} · {normalizeVideoSeconds(effectiveConfig.videoSeconds)}s · {videoModeLabel(effectiveConfig.videoMode)}
+                                </span>
+                                <Button size="small" type="text" icon={<SlidersHorizontal className="size-4" />} onClick={() => setSettingsOpen(true)}>
+                                    {t("workbench.adjust")}
+                                </Button>
+                            </div>
+
+                            <div className="hidden gap-4 sm:grid sm:grid-cols-2">
+                                <GenerationSettings config={effectiveConfig} model={model} updateConfig={updateConfig} openConfigDialog={openConfigDialog} />
+                            </div>
+                        </div>
+
+                        <div className="mt-auto pt-6">
+                            <Button type="primary" size="large" block icon={<Sparkles className="size-4" />} loading={running} disabled={!canGenerate || running} onClick={() => void generate()}>
+                                {t("workbench.generate")}
+                            </Button>
+                        </div>
+                    </div>
+
+                    <div className="thin-scrollbar rounded-lg border border-stone-200 bg-card p-4 shadow-sm dark:border-stone-800 lg:min-h-0 lg:overflow-y-auto lg:p-5">
+                        <div className="mb-4 flex items-center justify-between gap-3">
+                            <h2 className="text-xl font-semibold">{t("workbench.results")}</h2>
+                            {running ? <Tag className="m-0 px-2 py-1">{t("workbench.waiting", { time: formatDuration(elapsedMs) })}</Tag> : null}
+                        </div>
+                        {hasVisibleResults ? (
+                            <div className="space-y-6">
+                                {liveResults.length ? (
+                                    <div className="space-y-3">
+                                        {previewResults.length ? <div className="text-sm font-medium text-stone-500 dark:text-stone-400">{t("workbench.generating")}</div> : null}
+                                        <div className="grid gap-4">{liveResults.map(renderVideoResult)}</div>
+                                    </div>
+                                ) : null}
+                                {previewResults.length ? (
+                                    <div className="space-y-3">
+                                        {liveResults.length ? <div className="text-sm font-medium text-stone-500 dark:text-stone-400">{t("workbench.historyPreview")}</div> : null}
+                                        <div className="grid gap-4">{previewResults.map(renderVideoResult)}</div>
+                                    </div>
+                                ) : null}
+                            </div>
+                        ) : (
+                            <div className="flex min-h-[320px] flex-col items-center justify-center rounded-lg border border-dashed border-stone-300 text-center dark:border-stone-700 lg:min-h-[560px]">
+                                <VideoIcon className="mb-4 size-11 text-stone-400" />
+                                <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t("videoWorkbench.empty")} />
+                            </div>
+                        )}
+                    </div>
+                </section>
+            </main>
+            <input
+                ref={imageInputRef}
+                type="file"
+                accept="image/*"
+                multiple
+                className="hidden"
+                onChange={(event) => {
+                    void addMediaFiles(event.target.files);
+                    event.target.value = "";
+                }}
+            />
+            <input
+                ref={videoInputRef}
+                type="file"
+                accept="video/mp4,video/quicktime,.mp4,.mov"
+                multiple
+                className="hidden"
+                onChange={(event) => {
+                    void addMediaFiles(event.target.files);
+                    event.target.value = "";
+                }}
+            />
+            <input
+                ref={audioInputRef}
+                type="file"
+                accept="audio/mpeg,audio/wav,audio/x-wav,.mp3,.wav"
+                multiple
+                className="hidden"
+                onChange={(event) => {
+                    void addMediaFiles(event.target.files);
+                    event.target.value = "";
+                }}
+            />
+            <Drawer title={t("workbench.logs")} placement="bottom" size="large" open={logsOpen} onClose={() => setLogsOpen(false)}>
+                <LogPanel logs={logs} selectedLogIds={selectedLogIds} activeLogId={previewLog?.id} onSelectedLogIdsChange={setSelectedLogIds} onCreateSession={createSession} onDeleteSelected={() => setDeleteConfirmOpen(true)} onPreviewLog={previewGenerationLog} />
+            </Drawer>
+            <Drawer title={t("workbench.settings")} placement="bottom" height="82vh" open={settingsOpen} onClose={() => setSettingsOpen(false)}>
+                <div className="grid grid-cols-2 gap-3 pb-4">
+                    <GenerationSettings config={effectiveConfig} model={model} updateConfig={updateConfig} openConfigDialog={openConfigDialog} />
+                </div>
+            </Drawer>
+            <PromptSelectDialog open={promptDialogOpen} onOpenChange={setPromptDialogOpen} onSelect={setPrompt} />
+            <AssetPickerModal open={assetPickerOpen} defaultTab="my-assets" onInsert={(payload) => void insertPickedAsset(payload)} onClose={() => setAssetPickerOpen(false)} />
+            <Modal title={t("workbench.deleteLogs")} open={deleteConfirmOpen} onCancel={() => setDeleteConfirmOpen(false)} onOk={deleteSelectedLogs} okText={t("common.delete")} okButtonProps={{ danger: true }} cancelText={t("common.cancel")}>
+                {t("workbench.deleteLogsConfirm", { count: selectedLogIds.length })}
+            </Modal>
+        </div>
+    );
+}
+
+function GenerationSettings({ config, model, updateConfig, openConfigDialog }: { config: AiConfig; model: string; updateConfig: UpdateAiConfig; openConfigDialog: (shouldPromptContinue?: boolean) => void }) {
+    const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const { t } = useTranslation();
+
+    return (
+        <>
+            <label className="col-span-2 block min-w-0 sm:col-span-1">
+                <span className="mb-1.5 block text-sm font-semibold sm:mb-2 sm:text-base">{t("workbench.model")}</span>
+                <ModelPicker config={config} value={model} onChange={(value) => updateConfig("videoModel", value)} capability="video" fullWidth onMissingConfig={() => openConfigDialog(false)} />
+            </label>
+            <div className="col-span-2">
+                <VideoSettingsPanel config={config} onConfigChange={(key, value) => updateConfig(key, value)} theme={theme} showTitle={false} className="space-y-4" />
+            </div>
+        </>
+    );
+}
+
+function ResultVideoCard({ video, taskId, onDownload, onSaveAsset }: { video: GeneratedVideo; taskId?: string; onDownload: (video: GeneratedVideo) => void; onSaveAsset: (video: GeneratedVideo) => void }) {
+    const { t } = useTranslation();
+    const [playbackFailed, setPlaybackFailed] = useState(false);
+    return (
+        <ResultContextMenu taskId={taskId}>
+        <div className="overflow-hidden rounded-lg border border-stone-200 bg-background dark:border-stone-800">
+            <div className="relative">
+                <video src={video.url} controls className="aspect-video w-full bg-black object-contain" onError={() => setPlaybackFailed(true)} />
+                {playbackFailed ? (
+                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-stone-900/90 px-6 text-center text-sm text-stone-100">
+                        <span className="font-medium">{t("videoWorkbench.playbackFailed")}</span>
+                        <span className="max-w-sm text-xs leading-5 text-stone-300">{t("videoWorkbench.playbackFailedHint")}</span>
+                    </div>
+                ) : null}
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-t border-stone-200 px-3 py-2.5 dark:border-stone-800">
+                <div className="flex min-w-0 flex-wrap gap-x-2 gap-y-1 text-xs text-stone-500 dark:text-stone-400">
+                    <span>
+                        {video.width}x{video.height}
+                    </span>
+                    <span>{formatBytes(video.bytes)}</span>
+                    <span>{formatDuration(video.durationMs)}</span>
+                </div>
+                <div className="flex shrink-0 gap-1">
+                    <Button size="small" icon={<FolderPlus className="size-3.5" />} onClick={() => onSaveAsset(video)}>
+                        {t("common.addToAssets")}
+                    </Button>
+                    <Button size="small" icon={<Download className="size-3.5" />} onClick={() => onDownload(video)}>
+                        {t("common.download")}
+                    </Button>
+                </div>
+            </div>
+        </div>
+        </ResultContextMenu>
+    );
+}
+
+function PendingVideoCard({ taskId }: { taskId?: string }) {
+    const { t } = useTranslation();
+    return (
+        <ResultContextMenu taskId={taskId}>
+        <div className="relative aspect-video overflow-hidden rounded-lg border border-dashed border-stone-300 bg-stone-50 dark:border-stone-700 dark:bg-stone-900">
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 text-sm text-stone-500 dark:text-stone-400">
+                <LoaderCircle className="size-6 animate-spin" />
+                <span>{t("workbench.generating")}</span>
+            </div>
+        </div>
+        </ResultContextMenu>
+    );
+}
+
+function FailedVideoCard({ error, taskId, onRetry }: { error: string; taskId?: string; onRetry: () => void }) {
+    const { t } = useTranslation();
+    return (
+        <ResultContextMenu taskId={taskId}>
+        <div className="overflow-hidden rounded-lg border border-red-200 bg-red-50 dark:border-red-950 dark:bg-red-950/20">
+            <div className="flex aspect-video flex-col items-center justify-center gap-3 p-5 text-center">
+                <div className="text-sm font-medium text-red-600 dark:text-red-300">{t("workbench.failed")}</div>
+                <Typography.Paragraph ellipsis={{ rows: 4 }} className="!mb-0 !text-xs !text-red-500 dark:!text-red-300">
+                    {error}
+                </Typography.Paragraph>
+            </div>
+            <div className="flex justify-end border-t border-red-200 p-3 dark:border-red-950">
+                <Button size="small" danger onClick={onRetry}>
+                    {t("workbench.retry")}
+                </Button>
+            </div>
+        </div>
+        </ResultContextMenu>
+    );
+}
+
+function ResultContextMenu({ taskId, children }: { taskId?: string; children: ReactNode }) {
+    const { t } = useTranslation();
+    const { message } = App.useApp();
+    return (
+        <Dropdown
+            trigger={["contextMenu"]}
+            menu={{
+                items: [
+                    {
+                        key: "copy-task-id",
+                        label: t("workbench.copyTaskId"),
+                        disabled: !taskId,
+                        onClick: () => {
+                            void navigator.clipboard.writeText(taskId || "").then(() => {
+                                message.success(t("workbench.taskIdCopied"));
+                            });
+                        },
+                    },
+                ],
+            }}
+        >
+            {children}
+        </Dropdown>
+    );
+}
+
+function LogPanel({
+    logs,
+    selectedLogIds,
+    activeLogId,
+    onSelectedLogIdsChange,
+    onCreateSession,
+    onDeleteSelected,
+    onPreviewLog,
+}: {
+    logs: GenerationLog[];
+    selectedLogIds: string[];
+    activeLogId?: string;
+    onSelectedLogIdsChange: (ids: string[]) => void;
+    onCreateSession: () => void;
+    onDeleteSelected: () => void;
+    onPreviewLog: (log: GenerationLog) => void;
+}) {
+    const { t } = useTranslation();
+    const allSelected = Boolean(logs.length) && selectedLogIds.length === logs.length;
+    const toggleAll = () => onSelectedLogIdsChange(allSelected ? [] : logs.map((log) => log.id));
+
+    return (
+        <>
+            <div className="mb-3 flex items-center justify-between gap-3">
+                <h2 className="text-base font-semibold">{t("workbench.logs")}</h2>
+                <Tag className="m-0">{logs.length}</Tag>
+            </div>
+            <div className="mb-4 flex flex-wrap gap-2">
+                <Button size="small" icon={<Plus className="size-3.5" />} onClick={onCreateSession}>
+                    {t("workbench.new")}
+                </Button>
+                <Button size="small" icon={<CheckSquare className="size-3.5" />} disabled={!logs.length} onClick={toggleAll}>
+                    {allSelected ? t("common.cancel") : t("workbench.selectAll")}
+                </Button>
+                <Button size="small" danger icon={<Trash2 className="size-3.5" />} disabled={!selectedLogIds.length} onClick={onDeleteSelected}>
+                    {t("common.delete")}
+                </Button>
+            </div>
+            <div className="space-y-3">
+                {logs.map((log) => (
+                    <LogCard key={log.id} log={log} selected={selectedLogIds.includes(log.id)} active={activeLogId === log.id} onSelectedChange={(checked) => onSelectedLogIdsChange(checked ? [...selectedLogIds, log.id] : selectedLogIds.filter((id) => id !== log.id))} onClick={() => onPreviewLog(log)} />
+                ))}
+                {!logs.length ? <div className="flex min-h-48 items-center justify-center rounded-lg border border-dashed border-stone-300 text-center text-sm text-stone-500 dark:border-stone-700">{t("workbench.noLogs")}</div> : null}
+            </div>
+        </>
+    );
+}
+
+function LogCard({ log, selected, active, onSelectedChange, onClick }: { log: GenerationLog; selected: boolean; active: boolean; onSelectedChange: (checked: boolean) => void; onClick: () => void }) {
+    const { t } = useTranslation();
+    return (
+        <div className={`block w-full cursor-pointer rounded-lg border p-2 text-left transition ${active ? "border-stone-900 bg-blue-50 dark:border-stone-100 dark:bg-blue-950/20" : "border-stone-200 bg-background hover:bg-stone-50 dark:border-stone-800 dark:hover:bg-stone-900"}`} onClick={onClick}>
+            <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-2">
+                <Checkbox className="mt-0.5" checked={selected} onClick={(event) => event.stopPropagation()} onChange={(event) => onSelectedChange(event.target.checked)} />
+                <div className="min-w-0">
+                    <div className="truncate text-sm font-semibold leading-5">{log.title}</div>
+                    <div className="mt-2 flex flex-wrap gap-1">
+                        <Tag className="m-0 flex h-6 items-center rounded-md px-1.5 text-xs leading-none">{log.size}</Tag>
+                        <Tag className="m-0 flex h-6 items-center rounded-md px-1.5 text-xs leading-none">{log.resolution}p</Tag>
+                        <Tag className="m-0 flex h-6 items-center rounded-md px-1.5 text-xs leading-none">{log.seconds}s</Tag>
+                    </div>
+                </div>
+                <div className="grid justify-items-end gap-2">
+                    <Tag className="m-0 flex h-6 items-center rounded-md px-1.5 text-xs leading-none" color={log.status === "success" ? "blue" : log.status === "pending" ? "processing" : "red"}>
+                        {t(`workbench.${log.status === "success" ? "success" : log.status === "pending" ? "generating" : "failed"}`)}
+                    </Tag>
+                    <Tag className="m-0 flex h-6 items-center rounded-md px-1.5 text-xs leading-none" color="green">
+                        {formatDuration(log.durationMs)}
+                    </Tag>
+                </div>
+            </div>
+        </div>
+    );
+}
+
+async function readStoredLogs() {
+    if (typeof window === "undefined") return [];
+    try {
+        const logs: GenerationLog[] = [];
+        await logStore.iterate<GenerationLog, void>((value) => {
+            logs.push(value);
+        });
+        return (await Promise.all(logs.map(normalizeLog))).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    } catch {
+        return [];
+    }
+}
+
+async function normalizeLog(log: Partial<GenerationLog>): Promise<GenerationLog> {
+    const video = log.video?.storageKey ? { ...log.video, url: await resolveMediaUrl(log.video.storageKey, log.video.url) } : log.video;
+    const references = await Promise.all(
+        (log.references || []).map(async (item) => ({
+            ...item,
+            dataUrl: await resolveImageUrl(item.storageKey, item.dataUrl),
+        })),
+    );
+    const videoReferences = await Promise.all(
+        (log.videoReferences || []).map(async (item) => ({
+            ...item,
+            url: await resolveMediaUrl(item.storageKey, item.url),
+        })),
+    );
+    const audioReferences = await Promise.all(
+        (log.audioReferences || []).map(async (item) => ({
+            ...item,
+            url: await resolveMediaUrl(item.storageKey, item.url),
+        })),
+    );
+    const config = normalizeLogConfig(log);
+    return {
+        id: log.id || nanoid(),
+        createdAt: log.createdAt || Date.now(),
+        title: log.title || log.model || i18n.t("workbench.untitled"),
+        prompt: log.prompt || "",
+        time: log.time || new Date().toLocaleString(i18n.resolvedLanguage, { hour12: false }),
+        model: log.model || config.videoModel || "",
+        config,
+        references,
+        videoReferences,
+        audioReferences,
+        durationMs: log.durationMs || 0,
+        size: log.size || config.size || "",
+        resolution: normalizeResolution(log.resolution || config.vquality || ""),
+        seconds: log.seconds || config.videoSeconds || "",
+        status: log.status || "success",
+        task: log.task,
+        video,
+        error: log.error,
+    };
+}
+
+function serializeLog(log: GenerationLog): GenerationLog {
+    return {
+        ...log,
+        references: log.references.map((item) => ({ ...item, dataUrl: item.storageKey ? "" : item.dataUrl })),
+        videoReferences: (log.videoReferences || []).map((item) => ({ ...item, url: item.storageKey ? "" : item.url })),
+        audioReferences: (log.audioReferences || []).map((item) => ({ ...item, url: item.storageKey ? "" : item.url })),
+        video: log.video?.storageKey ? { ...log.video, url: "" } : log.video,
+    };
+}
+
+function moveListItem<T>(items: T[], index: number, offset: number) {
+    const targetIndex = index + offset;
+    if (targetIndex < 0 || targetIndex >= items.length) return items;
+    const next = [...items];
+    [next[index], next[targetIndex]] = [next[targetIndex], next[index]];
+    return next;
+}
+
+function ReferenceOrderButtons({ index, total, onMove }: { index: number; total: number; onMove: (offset: number) => void }) {
+    if (total <= 1) return null;
+    return (
+        <div className="absolute inset-x-1 bottom-1 flex justify-between">
+            <Button size="small" className="!h-6 !w-6 !min-w-6 !rounded-full !bg-white/85 !p-0 !shadow-sm" icon={<ArrowLeft className="size-3" />} disabled={index <= 0} onClick={() => onMove(-1)} />
+            <Button size="small" className="!h-6 !w-6 !min-w-6 !rounded-full !bg-white/85 !p-0 !shadow-sm" icon={<ArrowRight className="size-3" />} disabled={index >= total - 1} onClick={() => onMove(1)} />
+        </div>
+    );
+}
+
+function normalizeLogConfig(log: Partial<GenerationLog>): GenerationLogConfig {
+    return {
+        model: log.config?.model || log.model || "",
+        videoModel: log.config?.videoModel || log.model || "",
+        size: log.config?.size || log.size || "",
+        vquality: normalizeResolution(log.config?.vquality || log.resolution || ""),
+        videoSeconds: log.config?.videoSeconds || log.seconds || "",
+        videoGenerateAudio: log.config?.videoGenerateAudio || "true",
+        videoWatermark: log.config?.videoWatermark || "false",
+        videoMode: log.config?.videoMode === "reference" ? "reference" : "frames",
+    };
+}
+
+function buildLog({
+    id,
+    prompt,
+    model,
+    config,
+    references,
+    videoReferences = [],
+    audioReferences = [],
+    durationMs,
+    status,
+    task,
+    video,
+    error,
+}: {
+    id?: string;
+    prompt: string;
+    model: string;
+    config: AiConfig;
+    references: ReferenceImage[];
+    videoReferences?: ReferenceVideo[];
+    audioReferences?: ReferenceAudio[];
+    durationMs: number;
+    status: GenerationLog["status"];
+    task?: VideoGenerationTask;
+    video?: GeneratedVideo;
+    error?: string;
+}): GenerationLog {
+    const logConfig = {
+        model: config.model,
+        videoModel: config.videoModel,
+        size: config.size,
+        vquality: normalizeResolution(config.vquality),
+        videoSeconds: config.videoSeconds,
+        videoGenerateAudio: config.videoGenerateAudio,
+        videoWatermark: config.videoWatermark,
+        videoMode: config.videoMode === "reference" ? "reference" : "frames",
+    };
+    return {
+        id: id || nanoid(),
+        createdAt: Date.now(),
+        title: prompt.slice(0, 12) || i18n.t("workbench.untitled"),
+        prompt,
+        time: new Date().toLocaleString(i18n.resolvedLanguage, { hour12: false }),
+        model,
+        config: logConfig,
+        references,
+        videoReferences,
+        audioReferences,
+        durationMs,
+        size: logConfig.size,
+        resolution: logConfig.vquality,
+        seconds: logConfig.videoSeconds,
+        status,
+        task,
+        video,
+        error,
+    };
+}
+
+function buildVideoConfig(config: AiConfig, model: string): AiConfig {
+    return {
+        ...config,
+        model,
+        videoModel: model,
+        size: normalizeVideoSize(config.size),
+        videoSeconds: normalizeVideoSeconds(config.videoSeconds),
+        vquality: normalizeResolution(config.vquality),
+        videoGenerateAudio: String(boolConfig(config.videoGenerateAudio, true)),
+        videoWatermark: String(boolConfig(config.videoWatermark, false)),
+        videoMode: config.videoMode === "reference" ? "reference" : "frames",
+    };
+}
+
+function normalizeVideoSeconds(value: string) {
+    if (String(value).trim() === "-1") return "-1";
+    return clampVideoSeconds(value);
+}
+
+function normalizeVideoSize(value: string) {
+    return normalizeVideoSizeValue(value);
+}
+
+function normalizeResolution(value: string) {
+    return normalizeVideoResolutionValue(value);
+}
+
+function isVideoFile(file: File) {
+    const type = file.type.toLowerCase();
+    const name = file.name.toLowerCase();
+    return type === "video/mp4" || type === "video/quicktime" || name.endsWith(".mp4") || name.endsWith(".mov");
+}
+
+function isAudioFile(file: File) {
+    const type = file.type.toLowerCase();
+    const name = file.name.toLowerCase();
+    return type === "audio/mpeg" || type === "audio/mp3" || type === "audio/wav" || type === "audio/x-wav" || type === "audio/wave" || name.endsWith(".mp3") || name.endsWith(".wav");
+}
+
+function ReferenceTray({
+    title,
+    extra,
+    dragging,
+    empty,
+    children,
+    onDragEnter,
+    onDragLeave,
+    onDrop,
+}: {
+    title: string;
+    extra: ReactNode;
+    dragging: boolean;
+    empty: string;
+    children: React.ReactNode;
+    onDragEnter: (event: DragEvent<HTMLDivElement>) => void;
+    onDragLeave: (event: DragEvent<HTMLDivElement>) => void;
+    onDrop: (event: DragEvent<HTMLDivElement>) => void;
+}) {
+    const hasItems = Array.isArray(children) ? children.length > 0 : Boolean(children);
+    return (
+        <div className="min-w-0">
+            <div className="mb-2 flex items-center justify-between gap-3">
+                <span className="text-base font-semibold">{title}</span>
+                <div className="flex gap-2">{extra}</div>
+            </div>
+            <div
+                className={`hover-scrollbar hover-scrollbar-hint flex min-h-24 w-full min-w-0 max-w-full gap-2 overflow-x-scroll overflow-y-hidden rounded-lg border border-dashed p-2 pb-3 overscroll-x-contain transition-colors ${dragging ? "border-stone-900 bg-stone-100/80 dark:border-stone-100 dark:bg-stone-900/80" : "border-stone-300 dark:border-stone-700"}`}
+                onDragEnter={onDragEnter}
+                onDragOver={(event) => {
+                    event.preventDefault();
+                    event.dataTransfer.dropEffect = "copy";
+                }}
+                onDragLeave={onDragLeave}
+                onDrop={onDrop}
+            >
+                {children}
+                {!hasItems ? <div className="flex min-w-full items-center justify-center text-sm text-stone-500">{empty}</div> : null}
+            </div>
+        </div>
+    );
+}
