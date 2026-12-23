@@ -57,7 +57,9 @@ import {
     getProjectEpisodes,
     reindexEpisodes,
     reindexShots,
+    setDramaView,
     useComicDramaStore,
+    useDramaViewStore,
     withActiveEpisode,
     type ComicDramaAsset,
     type ComicDramaAssetKind,
@@ -145,9 +147,9 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
         return projects.find((item) => item.id === activeProjectId) || projects[0] || null;
     }, [activeProjectId, projects, routeProjectId]);
 
-    const stage = project?.lastStage ?? "episodes";
+    const stage = useDramaViewStore((s) => project && s[project.id]?.lastStage) ?? project?.lastStage ?? "episodes";
     const setStage = (lastStage: StageKey) => {
-        if (project && lastStage !== stage) updateProject(project.id, { lastStage });
+        if (project && lastStage !== stage) setDramaView(project.id, { lastStage });
     };
     const [activeShotId, setActiveShotId] = useState<string>("");
     const [assetPanelOpen, setAssetPanelOpen] = useState(true);
@@ -322,11 +324,8 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
         if (!project) return;
         const target = episodes.find((ep) => ep.id === episodeId) || episodes[0];
         if (!target) return;
-        mutateProject(project.id, (current) => ({
-            ...withActiveEpisode(current, target.id),
-            ...(nextStage && { lastStage: nextStage }),
-            ...(nextStage === "script" && { scriptSection: "script" as const }),
-        }));
+        if (nextStage) setDramaView(project.id, { lastStage: nextStage, ...(nextStage === "script" && { scriptSection: "script" }) });
+        if (target.id !== project.activeEpisodeId) updateProject(project.id, { activeEpisodeId: target.id });
         setActiveShotId(target.shots[0]?.id || "");
     };
 

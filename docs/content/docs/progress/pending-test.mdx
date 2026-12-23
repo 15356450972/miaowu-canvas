@@ -7,6 +7,8 @@ description: Implemented changes that still need manual verification
 
 The current release needs manual verification in these areas:
 
+- 在 Windows 和 macOS 打开长篇小说，滚动后反复切换故事设定、分集大纲、小说原文和分集正文，确认切回同一文稿时保持阅读位置。用中文输入法编辑后立即换集，检查撤销、草稿追加、切换资产库和分集视频、重启后的栏目与正文，确认没有漏字或串集。
+
 - 从 GitHub Releases 下载 v0.18.1 的 macOS Apple 芯片版或 Windows x64 安装包，核对安装后的版本号和更新记录，确认原有本地项目可以打开。
 
 - 在 GitHub Actions 运行「喵呜漫剧桌面端打包」，下载 `miaowu-macOS-arm64` 和 `miaowu-Windows-x64`，分别在对应系统检查安装、启动、前端资源加载与内置 MCP 连接。macOS 使用临时签名，未公证，Windows 未使用发布证书。工作流只上传构建产物，不创建 Release。

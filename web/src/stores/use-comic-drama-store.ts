@@ -182,6 +182,17 @@ type ComicDramaStore = {
 export const COMIC_DRAMA_STORE_KEY = "infinite-canvas:comic_drama_store";
 type PersistedComicDramaState = Pick<ComicDramaStore, "projects" | "activeProjectId">;
 
+// 每个项目只记两个导航选项，翻页时不序列化所有项目的正文和媒体。
+type DramaView = Pick<ComicDramaProject, "lastStage" | "scriptSection">;
+export const useDramaViewStore = create<Record<string, DramaView>>()(
+    persist(() => ({}), { name: "miaowu-drama:view" }),
+);
+
+export function setDramaView(id: string, patch: DramaView) {
+    const view = useDramaViewStore.getState()[id];
+    useDramaViewStore.setState({ [id]: { ...view, ...patch } });
+}
+
 const comicDramaStorage = createProtectedStorage<ComicDramaStore>(COMIC_DRAMA_STORE_KEY, {
     hydrate: (value) => {
         if (!Array.isArray(value.state.projects)) throw new Error("漫剧工作台本地数据格式错误，已阻止覆盖");
@@ -426,6 +437,9 @@ export const useComicDramaStore = create<ComicDramaStore>()(
                         activeProjectId: state.activeProjectId === id ? next[0]?.id || null : state.activeProjectId,
                     };
                 });
+                const views = { ...useDramaViewStore.getState() };
+                delete views[id];
+                useDramaViewStore.setState(views, true);
             },
         }),
         {

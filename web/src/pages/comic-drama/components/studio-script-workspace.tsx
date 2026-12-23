@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { Link } from "react-router-dom";
+import CodeMirror, { EditorView, minimalSetup, type ReactCodeMirrorRef } from "@uiw/react-codemirror";
 import { App } from "antd";
 import { ArrowRight, BookOpen, ChevronRight, FileText, Film, ListTree, LoaderCircle, NotebookPen, PanelLeftClose, PanelLeftOpen, PanelRightClose, Plus, Sparkles, Upload, Users, X } from "lucide-react";
 
 import { cn } from "@/lib/utils";
-import { getActiveEpisode, getProjectEpisodes, useComicDramaStore, type ComicDramaProject } from "@/stores/use-comic-drama-store";
+import { getActiveEpisode, getProjectEpisodes, setDramaView, useComicDramaStore, useDramaViewStore, type ComicDramaProject } from "@/stores/use-comic-drama-store";
 import { StudioCreationAssistant } from "./studio-creation-assistant";
 import { useVideoReverseStore } from "@/stores/use-video-reverse-store";
 import { applyAssetNameMapping, buildDramaScriptFromEpisode } from "@/pages/video-reverse/video-reverse-helpers";
@@ -17,10 +18,52 @@ const documents = {
     novelSource: { label: "小说原文", icon: BookOpen, hint: "粘贴或导入小说原文。改编后的设定会单独保存。" },
 };
 type Section = keyof typeof documents;
+const sections = Object.keys(documents) as Section[];
 type Draft = { section: Section; episodeId?: string; text: string; origin: string };
 const tabs: ScriptTarget[] = ["storySetting", "outline", "script"];
+const prose = [
+    minimalSetup({ drawSelection: false, syntaxHighlighting: false }),
+    EditorView.lineWrapping,
+    EditorView.theme({
+        "&.cm-focused": { outline: "none" },
+        ".cm-scroller": { fontFamily: "inherit", lineHeight: "2" },
+        ".cm-content": { padding: "12px 0", caretColor: "var(--foreground)" },
+        ".cm-line": { padding: "0" },
+        ".cm-placeholder": { color: "var(--muted-foreground)", opacity: "0.7" },
+    }),
+];
 const tool = "inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg p-2 text-xs font-medium text-muted-foreground transition hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-45";
 const primary = "inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-xs font-medium text-primary-foreground transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50";
+
+// 文稿首次打开才排版。复用已读文稿的光标和滚动位置，分集正文只保留当前集。
+const ScriptEditor = memo(function ScriptEditor({ projectId, section, text, editor }: {
+    projectId: string;
+    section: Section;
+    text: string;
+    editor?: RefObject<ReactCodeMirrorRef | null>;
+}) {
+    const [opened, setOpened] = useState(false);
+    const update = useComicDramaStore((s) => s.updateProject);
+    const { label, hint } = documents[section];
+    const extensions = useMemo(() => [...prose, EditorView.contentAttributes.of({ "aria-label": label })], [label]);
+    const save = useCallback((value: string) => update(projectId, { scriptSection: section, [section]: value }), [projectId, section, update]);
+    if (!editor && !opened) return null;
+    return (
+        <CodeMirror
+            ref={editor}
+            height="100%"
+            theme="none"
+            basicSetup={false}
+            indentWithTab={false}
+            extensions={extensions}
+            value={text}
+            onCreateEditor={() => setOpened(true)}
+            onChange={save}
+            placeholder={hint}
+            className={cn("h-full min-w-0 flex-1 overflow-hidden text-[15px]", !editor && "hidden")}
+        />
+    );
+});
 
 function ReverseScripts({ onPick }: { onPick: (name: string, text: string) => void }) {
     const projects = useVideoReverseStore((s) => s.projects);
@@ -74,14 +117,16 @@ export function StudioScriptWorkspace({ project, visible, ensureTextModel, onSel
     const update = useComicDramaStore((s) => s.updateProject);
     const episodes = getProjectEpisodes(project);
     const episode = getActiveEpisode(project);
-    const section = project.scriptSection ?? (project.script ? "script" : "storySetting");
+    const savedSection = useDramaViewStore((s) => s[project.id]?.scriptSection) ?? project.scriptSection;
+    const section = savedSection ?? (project.script ? "script" : "storySetting");
+    const selected = documents[section];
     const [directory, setDirectory] = useState(() => window.innerWidth >= 1100);
     const [assistant, setAssistant] = useState(() => window.innerWidth >= 900);
     const [reverse, setReverse] = useState(false);
     const [draft, setDraft] = useState<Draft | null>(null);
     const [writing, setWriting] = useState(false);
     const [busy, setBusy] = useState(false);
-    const editor = useRef<HTMLTextAreaElement>(null);
+    const editor = useRef<ReactCodeMirrorRef>(null);
     const fileInput = useRef<HTMLInputElement>(null);
 
     useEffect(() => {
@@ -101,13 +146,13 @@ export function StudioScriptWorkspace({ project, visible, ensureTextModel, onSel
     const body = project[section] ?? "";
     const novel = section === "novelSource";
     const target: ScriptTarget = section === "novelSource" ? "storySetting" : section;
-    const selected = documents[section];
     const draftEpisode = episodes.find((ep) => ep.id === draft?.episodeId);
     const draftLabel = draft && (draft.section === "script" ? draftEpisode?.title || "原分集已删除" : documents[draft.section].label);
     const draftValue = draft && (draft.section === "script" ? draftEpisode?.script : project[draft.section]);
     const canApply = !!draft?.text.trim() && (!draft.episodeId || !!draftEpisode);
     const showSection = (next: Section, value?: string) => {
-        update(project.id, { scriptSection: next, ...(value !== undefined && { [next]: value }) });
+        if (next !== savedSection) setDramaView(project.id, { scriptSection: next });
+        if (value !== undefined) update(project.id, { scriptSection: next, [next]: value });
         setReverse(false);
         if (window.innerWidth < 1100) setDirectory(false);
         if (window.innerWidth < 900) setAssistant(false);
@@ -269,15 +314,9 @@ export function StudioScriptWorkspace({ project, visible, ensureTextModel, onSel
                             <span className="text-xs">直接写下设定，或让创作助手帮你起笔</span>
                         </div>
                     )}
-                    <textarea
-                        key={section === "script" ? episode.id : section}
-                        ref={editor}
-                        aria-label={selected.label}
-                        value={body}
-                        onChange={(e) => update(project.id, { scriptSection: section, [section]: e.target.value })}
-                        placeholder={selected.hint}
-                        className="studio-scrollbar min-h-0 w-full flex-1 resize-none border-0 bg-transparent py-3 text-[15px] leading-[2] outline-none placeholder:text-muted-foreground/70"
-                    />
+                    {sections.map((key) => (
+                        <ScriptEditor key={key === "script" ? episode.id : key} projectId={project.id} section={key} text={project[key] ?? ""} editor={key === section ? editor : undefined} />
+                    ))}
                 </div>
                 <footer className="flex flex-wrap items-center justify-end gap-2 border-t border-border/70 py-4">
                     {section === "script" ? (
@@ -351,7 +390,7 @@ export function StudioScriptWorkspace({ project, visible, ensureTextModel, onSel
                 <div className={cn("min-h-0 flex-1 flex-col", draft || reverse ? "hidden" : "flex")}>
                     <StudioCreationAssistant
                         key={episode.id}
-                        project={project}
+                        project={{ ...project, scriptSection: section }}
                         target={target}
                         ensureTextModel={ensureTextModel}
                         onWriting={setWriting}
@@ -360,7 +399,7 @@ export function StudioScriptWorkspace({ project, visible, ensureTextModel, onSel
                             if (id === "video") return setReverse(true);
                             showSection(id === "idea" ? "storySetting" : id === "novel" ? "novelSource" : "script");
                             if (id === "idea") setAssistant(true);
-                            else requestAnimationFrame(() => editor.current?.focus());
+                            else requestAnimationFrame(() => editor.current?.view?.focus());
                         }}
                     />
                 </div>
