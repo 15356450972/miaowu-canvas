@@ -7,7 +7,7 @@ import { ArrowUp, AtSign, BookOpen, ChevronRight, Clapperboard, FileText, Lightb
 import { cn } from "@/lib/utils";
 import { useAgentStore } from "@/stores/use-agent-store";
 import { useEffectiveConfig } from "@/stores/use-config-store";
-import { getActiveEpisode, getProjectEpisodes, useComicDramaStore, type ComicDramaProject } from "@/stores/use-comic-drama-store";
+import { getActiveEpisode, getProjectEpisodes, setDramaView, useComicDramaStore, type ComicDramaProject } from "@/stores/use-comic-drama-store";
 import { matchPromptAssets, type ScriptTarget } from "../comic-drama-ai";
 import { buildWritingCanvas, sendDramaToCanvas } from "../drama-canvas";
 import { runWritingTurn, type EpisodePlan, type WritingMode } from "../creative-assistant";
@@ -156,6 +156,7 @@ export function StudioCreationAssistant({ project, target, ensureTextModel, onWr
                 const canvas = buildWritingCanvas({ ...current, ...patch });
                 const id = sendDramaToCanvas(current, canvas);
                 store.updateProject(current.id, patch);
+                setDramaView(current.id, { scriptSection: "script" });
                 navigate(`/canvas/${id}`);
             } catch (error) {
                 message.error(error instanceof Error ? error.message : "无法写入画布");
