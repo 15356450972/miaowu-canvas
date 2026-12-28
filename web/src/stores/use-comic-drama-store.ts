@@ -130,9 +130,12 @@ export type ComicDramaEpisode = {
 
 export const STORYBOARD_PRESET_OPTIONS = [
     { value: "commercial" as const, label: "商业级", tooltip: "按商业广告画质和多段硬切拆镜" },
-    { value: "quiet" as const, label: "安静指令", tooltip: "文武分镜分别编排，保留原文对白，按三档字数安排时长" },
+    { value: "quiet" as const, label: "安静指令", tooltip: "需选择本地指令文件，拆镜时将其发送给当前文本模型" },
 ];
 export type StoryboardPreset = (typeof STORYBOARD_PRESET_OPTIONS)[number]["value"];
+
+// 与持久化的项目分开，仅在当前页面内按项目使用。
+export const useLocalStoryboardFiles = create<Record<string, { name: string; text: string } | undefined>>(() => ({}));
 
 export type ComicDramaProject = {
     id: string;

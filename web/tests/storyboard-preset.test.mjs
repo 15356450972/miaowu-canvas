@@ -14,7 +14,6 @@ function loadPageModule(path, imports) {
     vm.runInNewContext(outputText, {
         exports,
         require(name) {
-            if (name.endsWith(".md?raw")) return readFileSync(new URL(name.slice(0, -4), url), "utf8");
             if (name === "nanoid") return { nanoid: () => "shot-id" };
             return imports[name] ?? {};
         },
@@ -23,6 +22,7 @@ function loadPageModule(path, imports) {
 }
 
 const project = {
+    id: "test-project",
     title: "门铃", genre: "都市", aspectRatio: "9:16", defaultSeconds: "6", script: "阿宁：请进。",
     assets: [
         { id: "a", kind: "character", name: "阿宁", voiceDescription: "轻声" },
@@ -48,6 +48,7 @@ function harness(reply) {
     };
     const drama = loadPageModule("comic-drama/comic-drama-ai", {
         ...media,
+        "@/stores/use-comic-drama-store": { useLocalStoryboardFiles: { getState: () => ({ [project.id]: { text: "local-placeholder" } }) } },
         "@/services/api/image": {
             async requestImageQuestion(config, messages, onDelta, options) {
                 calls.push({ config, system: messages[0].content, user: messages[1].content, signal: options.signal });
@@ -77,14 +78,19 @@ test("没有指定分镜指令的项目和显式商业级项目保持原有商�
     assert.doesNotMatch(calls[0].system, /安静指令/);
 });
 
-test("安静指令独立发送三档对白、两部分模板和本项目参数，回填场景与道具", async () => {
+test("其他项目没有选择本地文件时禁止拆镜，且不发请求", async () => {
+    const { calls, drama, reverse } = harness([]);
+    const other = { ...project, id: "other", storyboardPreset: "quiet" };
+    await assert.rejects(drama.splitScriptToShots({}, other), /选择本地/);
+    await assert.rejects(reverse.generateCommercialStoryboardFromScript({}, other, { script: other.script, video: {} }), /选择本地/);
+    assert.equal(calls.length, 0);
+});
+
+test("安静指令只使用当前项目选择的本地文件和本项目参数，回填场景与道具", async () => {
     const { calls, drama } = harness([{ title: "应门", durationSeconds: "6", videoPrompt, assetNames: ["阿宁"] }]);
     const [shot] = await drama.splitScriptToShots({}, { ...project, storyboardPreset: "quiet" }, { targetCount: 2, hint: "保留雨声" });
     const { system, user } = calls[0];
-    assert.ok(system.includes("安静指令"));
-    for (const rule of ["1—6 字", "1.0s — 1.2s", "7—10 字", "1.5s — 1.8s", "11—15 字", "2.0s — 2.5s", "L-Cut", "武戏冲击闪切", "【第一部分：视觉与技术参数设定】", "【第二部分：分镜音画拆解】", "videoPrompt", "assetNames"]) {
-        assert.ok(system.includes(rule), `缺少 ${rule}`);
-    }
+    assert.equal(system, "local-placeholder");
     assert.ok(!/商业广告级|3-4 秒|防翻车锁定/.test(system + user));
     for (const detail of ["≤ 6 秒", "9:16", "约 2 条", "保留雨声", project.script, "@阿宁", "$门厅", "#铜铃", "轻声"]) {
         assert.ok(user.includes(detail), `缺少 ${detail}`);
@@ -113,7 +119,7 @@ test("反推的按剧本生成复用安静指令，保留新资产名、分集�
         ...project, model: "story-model", storyboardPreset: "quiet",
         assets: [{ ...project.assets[0], name: "旧名字", targetName: "阿宁" }, ...project.assets.slice(1)],
     }, episode, { maxSeconds: 10, signal });
-    assert.ok(calls[0].system.includes("安静指令"));
+    assert.equal(calls[0].system, "local-placeholder");
     assert.ok(!calls[0].user.includes("商业广告级"));
     assert.match(calls[0].user, /≤ 10 秒/);
     assert.match(calls[0].user, /@阿宁/);

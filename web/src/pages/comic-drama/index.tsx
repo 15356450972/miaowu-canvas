@@ -35,6 +35,7 @@ import {
 } from "lucide-react";
 import { App, Button, Dropdown, Empty, Input, InputNumber, Modal, Popover, Segmented, Select, Tooltip } from "antd";
 
+import { StoryboardPresetPicker } from "@/components/storyboard-preset-picker";
 import { AssetPickerModal, type InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
 import { CanvasImageSettingsPopover } from "@/components/canvas/canvas-image-settings-popover";
 import { CanvasVideoSettingsPopover } from "@/components/canvas/canvas-video-settings-popover";
@@ -48,7 +49,6 @@ import type { CanvasProject } from "@/stores/canvas/use-canvas-store";
 import { useConfigStore, useEffectiveConfig, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 import {
-    STORYBOARD_PRESET_OPTIONS,
     VISUAL_STYLE_PRESETS,
     createEmptyEpisode,
     createEmptyShot,
@@ -65,7 +65,6 @@ import {
     type ComicDramaProject,
     type ComicDramaAspectRatio,
     type ComicDramaVideoMedia,
-    type StoryboardPreset,
 } from "@/stores/use-comic-drama-store";
 import {
     buildCanvasFromDramaAsset,
@@ -2164,17 +2163,13 @@ export default function ComicDramaPage({ mode = "home" }: { mode?: "home" | "wor
                         </div>
                         <div>
                             <div className="mb-1.5 text-xs text-muted-foreground">分镜指令</div>
-                            <Segmented<StoryboardPreset>
-                                aria-label="分镜指令"
+                            <StoryboardPresetPicker
+                                projectId={project.id}
                                 block
                                 disabled={splitLoading}
-                                options={STORYBOARD_PRESET_OPTIONS}
                                 value={project.storyboardPreset ?? "commercial"}
                                 onChange={(storyboardPreset) => updateProject(project.id, { storyboardPreset })}
                             />
-                            {project.storyboardPreset === "quiet" ? (
-                                <p className="mt-1.5 text-xs text-muted-foreground">每条包含视觉设定和分镜音画拆解。保留原对白，按字数分三档安排时长。</p>
-                            ) : null}
                         </div>
                         <div>
                             <div className="mb-1.5 text-xs text-muted-foreground">期望镜头数量（留空则按剧情节奏自动决定）</div>

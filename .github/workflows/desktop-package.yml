@@ -42,6 +42,8 @@ jobs:
           cache-dependency-path: |
             web/package-lock.json
             desktop/package-lock.json
+      - name: 检查发布源码
+        run: node web/scripts/guard-publish.cjs
       - run: npm ci --prefix web --legacy-peer-deps
       - run: npm ci --prefix desktop
       - name: 构建前端、MCP 和安装包

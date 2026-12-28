@@ -5,7 +5,7 @@ import { readFileAsDataUrl } from "@/lib/image-utils";
 import { imageToDataUrl, setImageBlob } from "@/services/image-storage";
 import type { AiConfig } from "@/stores/use-config-store";
 import { getActiveEpisode, type ComicDramaAsset, type ComicDramaProject, type DramaWritingMessage } from "@/stores/use-comic-drama-store";
-import { extractDramaAssets, splitScriptToShots, writeDramaDraft, type ScriptTarget } from "./comic-drama-ai";
+import { extractDramaAssets, requireQuietStoryboard, splitScriptToShots, writeDramaDraft, type ScriptTarget } from "./comic-drama-ai";
 
 export type WritingMode = "对话" | "写作" | "一键创作";
 export type EpisodePlan = Pick<ComicDramaProject, "script" | "assets" | "shots"> & { source: ComicDramaProject };
@@ -43,6 +43,7 @@ type WritingRequest = {
 };
 
 export async function runWritingTurn({ project, config, threadId, mode, target, instruction, files, references, withProject, signal, onStage, onDelta }: WritingRequest) {
+    if (mode === "一键创作" && project.storyboardPreset === "quiet") requireQuietStoryboard(project.id);
     const episode = getActiveEpisode(project);
     const messages = (episode.writingMessages || []).filter((item) => item.threadId === threadId);
     const context: string[] = [];

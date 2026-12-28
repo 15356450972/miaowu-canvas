@@ -16,6 +16,7 @@ import type { AiConfig } from "@/stores/use-config-store";
 import {
     getActiveEpisode,
     getProjectEpisodes,
+    useLocalStoryboardFiles,
     type ComicDramaAsset,
     type ComicDramaAssetKind,
     type ComicDramaProject,
@@ -23,7 +24,6 @@ import {
 } from "@/stores/use-comic-drama-store";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 import type { ReferenceImage } from "@/types/image";
-import quietStoryboardPrompt from "./quiet-storyboard.md?raw";
 
 type GeneratedAssetDraft = {
     kind: ComicDramaAssetKind;
@@ -260,6 +260,12 @@ export function matchPromptAssets(assets: NamedAsset[], text: string, names: str
     return Array.from(ids);
 }
 
+export function requireQuietStoryboard(projectId: string) {
+    const text = useLocalStoryboardFiles.getState()[projectId]?.text;
+    if (!text) throw new Error("请先在「分镜指令」中选择本地安静指令文件，或切换到「商业级」。");
+    return text;
+}
+
 export async function splitScriptToShots(
     config: AiConfig,
     project: ComicDramaProject,
@@ -285,7 +291,7 @@ export async function splitScriptToShots(
               })
               .join("\n")
         : "暂无预设资产";
-    const systemPrompt = quiet ? quietStoryboardPrompt : [
+    const systemPrompt = quiet ? requireQuietStoryboard(project.id) : [
         "你是顶级商业广告与音画同出 AI 视频（Seedance / Veo / Sora）分镜导演。请根据剧本和视觉资产表，将剧本拆解为每条不超过给定秒数上限（默认 ≤15 秒）的高清晰度、可直接生成成片的连续分镜清单，输出严格 JSON 数组。",
         "每个元素格式：",
         '{"title":"场景 · 片段简短标题","durationSeconds":"15","videoPrompt":"完整商业级多段硬切中文分镜提示词","assetNames":["本段出场的资产名称，必须与给定资产表名称一致"]}',

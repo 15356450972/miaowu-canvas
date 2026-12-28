@@ -13,11 +13,33 @@ web/dist
 **/dist
 desktop/mcp-dist
 
-# Local skills
-.agents/skills/
-.codex/skills/
-.claude/skills/
-/skills/
-/plugins/*/skills/
-SKILL.md
+# 本地技能、指令和编辑器规则
+.agents/*
+!.agents/plugins/
+.codex/
+.claude/
+.cursor/
+.windsurf/
+.gemini/
+.github/agents/
+.github/instructions/
+.github/prompts/
+skills/
+!canvas-agent/src/skills/
+skill/
+instructions/
+SKILL*.md
+*.skill
 skills-lock.json
+AGENTS*.md
+CLAUDE*.md
+GEMINI*.md
+*instructions*.md
+*.prompt.md
+*.mdc
+.cursorrules
+.windsurfrules
+*指令*
+*技能*
+*提示词*
+quiet-storyboard.md

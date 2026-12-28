@@ -8,7 +8,7 @@
     "main": "main.js",
     "scripts": {
         "build:web": "npm --prefix ../web run build",
-        "build:mcp": "node ./build-mcp.mjs",
+        "build:mcp": "node ./build-mcp.mjs && node ../web/scripts/guard-publish.cjs --files mcp-dist",
         "start": "electron .",
         "start:detached": "./run-detached.sh",
         "dev": "npm run build:web && electron .",

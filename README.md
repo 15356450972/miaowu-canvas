@@ -43,6 +43,10 @@ npm run dev
 
 首次打开后进入右上角「设置」，填入你的 OpenAI 兼容 `Base URL` 和 `API Key` 即可开始使用；若目标接口与标准 OpenAI 协议存在差异，可在模型配置中编写自定义调用脚本。
 
+本地安装前端依赖会启用提交和推送检查。手动启用时在仓库根目录运行 `node web/scripts/guard-publish.cjs --install`。请勿提交或打包本地技能和指令。
+
+商业级拆镜可直接使用。安静模式需在当前页面选择本地文件，拆镜时会将内容发送给所选模型。Canvas Agent 可从 `~/.infinite-canvas/agent-instructions.md` 加载本地指令，修改后需重启。
+
 ### 桌面应用
 
 ```bash

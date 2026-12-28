@@ -11,12 +11,13 @@ import {
     Users,
     Video,
 } from "lucide-react";
-import { App, Button, Input, Segmented, Tooltip } from "antd";
+import { App, Button, Input, Tooltip } from "antd";
 
+import { StoryboardPresetPicker } from "@/components/storyboard-preset-picker";
 import { useCopyText } from "@/hooks/use-copy-text";
 import { analyzeVideoToScript, type VideoReverseTransport } from "@/services/api/video-reverse";
 import { getMediaBlob } from "@/services/file-storage";
-import { STORYBOARD_PRESET_OPTIONS, type StoryboardPreset } from "@/stores/use-comic-drama-store";
+import { type StoryboardPreset } from "@/stores/use-comic-drama-store";
 import { useEffectiveConfig } from "@/stores/use-config-store";
 import {
     mergeReverseAssets,
@@ -283,11 +284,9 @@ export function ScriptReverseStudio({
                     >
                         从剧本提取角色·场景
                     </Button>
-                    <Segmented<StoryboardPreset>
-                        aria-label="分镜指令"
-                        size="small"
+                    <StoryboardPresetPicker
+                        projectId={project.id}
                         disabled={Boolean(busyStage)}
-                        options={STORYBOARD_PRESET_OPTIONS}
                         value={preset}
                         onChange={(storyboardPreset) => updateProject(project.id, { storyboardPreset })}
                     />

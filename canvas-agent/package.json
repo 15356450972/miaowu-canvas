@@ -10,7 +10,6 @@
   },
   "files": [
     "dist",
-    "agent-instructions.md",
     "README.md"
   ],
   "scripts": {
@@ -19,7 +18,7 @@
     "test": "tsx --test src/config.test.ts src/canvas/operations.test.ts src/canvas/session.test.ts src/agent/codex-client.test.ts src/agent/codex-history.test.ts src/agent/message-metadata.test.ts src/skills/store.test.ts src/utils/agent-runtime.test.ts",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
-    "prepack": "npm run build"
+    "prepack": "npm run build && node ../web/scripts/guard-publish.cjs --files dist"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.1",

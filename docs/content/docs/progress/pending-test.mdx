@@ -7,6 +7,7 @@ description: Implemented changes that still need manual verification
 
 The current release needs manual verification in these areas:
 
+- Check that commercial storyboarding works by default. Quiet mode must require a per-project local file again after reload. Without a local Agent file, verify that no default instructions are written. Check Git history and packaged resources for private files.
 - 从 GitHub Releases 下载 v0.18.1 的 macOS Apple 芯片版或 Windows x64 安装包，核对安装后的版本号和更新记录，确认原有本地项目可以打开。
 
 - 在 GitHub Actions 运行「喵呜漫剧桌面端打包」，下载 `miaowu-macOS-arm64` 和 `miaowu-Windows-x64`，分别在对应系统检查安装、启动、前端资源加载与内置 MCP 连接。macOS 使用临时签名，未公证，Windows 未使用发布证书。工作流只上传构建产物，不创建 Release。
@@ -44,7 +45,7 @@ The current release needs manual verification in these areas:
 - 分镜资产与原片对照：新建包含「阿」和「阿宁」、同名场景与道具的项目，检查拆镜不会误绑短名，安静指令按设定区符号区分类型。反推角色改名后，原名仍应关联同一资产。在两个工作台取消部分或全部资产、调整勾选顺序、关闭参考资产图，确认出片请求不会从提示词补回已取消的图片，同一图片只发送一次。漫剧单独设置的首帧仍独立保留。
 - 按剧本生成分镜后，核对原片对照优先使用数量对应、有效且有序的剧本时间码，其次使用逐镜拉片区间。两者都无法对应时，若原片时长已知则按分镜时长比例划分并显示「估算」，否则保留整片对照。检查转入漫剧后区间和估算标记仍保留。已有分镜不会自动重算。
 
-- 分镜指令：在「喵呜漫剧 → 智能拆镜」与「视频反推 → 剧本 / 分镜出片 → 按剧本生成」切换商业级和安静指令。确认初始为商业级，切换不会改写已有分镜，刷新及转入漫剧后按项目保留选择。使用安静指令生成时，检查每条提示词包含视觉设定、分镜音画拆解，原文对白按三档时长编排，小数秒数向上取整适配视频时长，人物、场景和道具关联正确。反推项目还需验证首次生成、重新生成和原片对照；「同步替换重拼」仍按逐镜拉片本地合成，不调用文本模型。
+- 分镜指令：在「喵呜漫剧 → 智能拆镜」与「视频反推 → 剧本 / 分镜出片 → 按剧本生成」切换商业级和安静指令。确认初始为商业级，切换不会改写已有分镜，刷新及转入漫剧后按项目保留选择。选择本地指令文件生成时，检查返回的分镜时长、人物、场景和道具关联正确。反推项目还需验证首次生成、重新生成和原片对照；「同步替换重拼」仍按逐镜拉片本地合成，不调用文本模型。
 
 - 十格人物设定图提示词架构升级：`web/src/pages/comic-drama/comic-drama-ai.ts` 的 `extractDramaAssets` 与 `buildDefaultAssetPrompt` 同步升级为十格人物设定图架构（写实真人定调、角色本体/面孔/服装与配色/发色/头身比、中性中灰影棚与单侧柔光、上排 `1:1:1:2` 三全身白盘遮脸 + 第 4 格唯一定版大头照、二三排六格肩上多角度特写、三条硬规矩、英文跨格一致锁定句与 8K 无水印质量尾句），同时避免提取非必要普通小道具。需在「喵呜漫剧」与「视频反推」中手动验收角色提取与十格定妆图生成效果。
 

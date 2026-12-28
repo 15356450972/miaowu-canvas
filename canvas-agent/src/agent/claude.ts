@@ -15,6 +15,7 @@ export function runClaudeTurn(prompt: string, emit: AgentEmit) {
 
 /** 为 Claude CLI 请求拼接 Canvas Agent 指令。 */
 function withAgentPrompt(prompt: string) {
+    if (!AGENT_PROMPT) return prompt.trim();
     return prompt.trim() ? `${AGENT_PROMPT}\n\n用户请求：${prompt}` : "";
 }
 

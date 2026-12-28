@@ -10,15 +10,16 @@ import {
     Trash2,
     Video,
 } from "lucide-react";
-import { App, Button, Checkbox, Empty, Modal, Popover, Segmented, Select, Tooltip } from "antd";
+import { App, Button, Checkbox, Empty, Modal, Popover, Select, Tooltip } from "antd";
 
+import { StoryboardPresetPicker } from "@/components/storyboard-preset-picker";
 import { ModelPicker } from "@/components/model-picker";
 import { useCopyText } from "@/hooks/use-copy-text";
 import { StudioTimelineStrip } from "@/pages/comic-drama/components/studio-timeline-strip";
 import { StudioVideoStage } from "@/pages/comic-drama/components/studio-video-stage";
 import { isVideoTaskFailed } from "@/services/api/video";
 import { formatTimestamp } from "@/services/api/video-reverse";
-import { STORYBOARD_PRESET_OPTIONS, type ComicDramaShot, type ComicDramaVideoMedia, type StoryboardPreset } from "@/stores/use-comic-drama-store";
+import { type ComicDramaShot, type ComicDramaVideoMedia, type StoryboardPreset } from "@/stores/use-comic-drama-store";
 import { useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import {
     useVideoReverseStore,
@@ -413,11 +414,9 @@ export function StoryboardGenerateStudio({ project, episode, onGoToScript, onGoT
     }
 
     const presetSelector = (
-        <Segmented<StoryboardPreset>
-            aria-label="分镜指令"
-            size="small"
+        <StoryboardPresetPicker
+            projectId={project.id}
             disabled={generatingFromScript}
-            options={STORYBOARD_PRESET_OPTIONS}
             value={preset}
             onChange={(storyboardPreset) => updateProject(project.id, { storyboardPreset })}
         />

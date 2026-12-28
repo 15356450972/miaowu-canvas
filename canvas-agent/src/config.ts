@@ -7,7 +7,8 @@ export const DEFAULT_PORT = 17371;
 export const CONFIG_DIR = path.join(os.homedir(), ".infinite-canvas");
 export const CONFIG_FILE = path.join(CONFIG_DIR, "canvas-agent.json");
 export const VERSION = readPackageVersion();
-export const AGENT_PROMPT = fs.readFileSync(new URL("../agent-instructions.md", import.meta.url), "utf8");
+const promptFile = path.join(CONFIG_DIR, "agent-instructions.md");
+export const AGENT_PROMPT = fs.existsSync(promptFile) ? fs.readFileSync(promptFile, "utf8").trim() : "";
 const initializedWorkspaces = new Set<string>();
 
 export type SiteWorkspaceConfig = { workspacePath: string; activeThreadId?: string; pinnedThreadIds?: string[] };
@@ -63,13 +64,15 @@ export function updateSiteWorkspace(config: CanvasAgentConfig, patch: Partial<Si
     return config.workspace;
 }
 
-/** 创建工作空间目录并写入默认 AGENTS.md。 */
+/** 仅在用户提供本地指令时初始化工作区指令。 */
 function initializeWorkspace(workspacePath: string) {
     if (initializedWorkspaces.has(workspacePath)) return;
     fs.mkdirSync(workspacePath, { recursive: true });
-    const instructionsFile = path.join(workspacePath, "AGENTS.md");
-    const current = fs.existsSync(instructionsFile) ? fs.readFileSync(instructionsFile, "utf8") : "";
-    if (!current || current.startsWith("# Infinite Canvas Agent")) fs.writeFileSync(instructionsFile, AGENT_PROMPT);
+    if (AGENT_PROMPT) {
+        const instructionsFile = path.join(workspacePath, "AGENTS.md");
+        const current = fs.existsSync(instructionsFile) ? fs.readFileSync(instructionsFile, "utf8") : "";
+        if (!current || current.startsWith("# Infinite Canvas Agent")) fs.writeFileSync(instructionsFile, AGENT_PROMPT);
+    }
     initializedWorkspaces.add(workspacePath);
 }
 
