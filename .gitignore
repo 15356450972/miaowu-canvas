@@ -12,3 +12,12 @@ web/dist
 
 **/dist
 desktop/mcp-dist
+
+# Local skills
+.agents/skills/
+.codex/skills/
+.claude/skills/
+/skills/
+/plugins/*/skills/
+SKILL.md
+skills-lock.json

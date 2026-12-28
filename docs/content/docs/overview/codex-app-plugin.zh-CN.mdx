@@ -20,7 +20,7 @@ Canvas Studio 提供了一个 Codex App 插件，用来把 Codex 和本地 Canva
 请 clone 仓库到 ~/plugins/infinite-canvas，确认 plugins/infinite-canvas/.codex-plugin/plugin.json 存在，
 把 plugins/infinite-canvas 加入 personal marketplace，先运行 codex plugin marketplace add ~，
 再运行 codex plugin add infinite-canvas@personal。
-安装后请校验插件，并告诉我是否需要开启一个新对话来加载新技能和 MCP 工具。
+安装后请校验插件，并告诉我是否需要开启一个新对话来加载 MCP 工具。
 ```
 
 这种方式适合不想手动改 marketplace 配置的用户。Codex 会完成 clone、写入 marketplace、安装插件和基础校验。
@@ -66,7 +66,7 @@ codex plugin marketplace add ~
 codex plugin add infinite-canvas@personal
 ```
 
-安装完成后，建议新建一个 Codex 对话，让新的 skill 和 MCP 工具完整加载。
+安装完成后，建议新建一个 Codex 对话，加载 MCP 工具。技能文件由本地管理，仓库不再附带。
 
 ### 本仓库开发调试安装
 
@@ -104,10 +104,9 @@ codex plugin add infinite-canvas@infinite-canvas-local
 
 - `plugins/infinite-canvas/.codex-plugin/plugin.json`
 - `plugins/infinite-canvas/.mcp.json`
-- `plugins/infinite-canvas/skills/` 下的技能说明
 - 插件暴露的 MCP、app 或入口脚本
 
-重新安装后建议开启新对话，避免旧对话继续使用缓存中的技能和 MCP 工具。
+重新安装后建议开启新对话，避免旧对话继续使用缓存中的 MCP 工具。
 
 ## 手动排查
 

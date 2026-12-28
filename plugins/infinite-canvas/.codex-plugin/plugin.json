@@ -15,7 +15,6 @@
     "mcp",
     "agent"
   ],
-  "skills": "./skills/",
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "Canvas Studio",
