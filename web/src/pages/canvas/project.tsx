@@ -1121,7 +1121,7 @@ function InfiniteCanvasPage() {
     const arrangeCanvas = useCallback(() => {
         const current = nodesRef.current;
         if (current.length < 2) return;
-        const next = arrangeCanvasNodes(current, size.width / size.height);
+        const next = arrangeCanvasNodes(current, size.width / size.height, connectionsRef.current);
         if (next.some((node, index) => node !== current[index])) {
             nodesRef.current = next;
             setNodes(next);
