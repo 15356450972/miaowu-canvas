@@ -180,3 +180,65 @@ test("ordinary OpenAI provider keeps its own parameters and provider tag", async
     assert.equal(calls[0][2].ratio, "9:16");
     assert.equal(calls[0][2].resolution, "720p");
 });
+
+test("画布按渠道确认的时长与清晰度原样提交，其他视频请求仍使用原有范围", async () => {
+    const { service, calls } = harness({ newtake: false, post: () => ({ id: "id" }) });
+    const selected = { ...config, vquality: "2K", videoSeconds: "45" };
+    await service.createVideoGenerationTask(selected, "shot", [], { modelSeconds: 45 });
+    await service.createVideoGenerationTask(selected, "shot");
+    assert.equal(calls[0][2].seconds, 45);
+    assert.equal(calls[0][2].resolution, "2K");
+    assert.equal(calls[1][2].seconds, 30);
+});
+
+function canvasOptions() {
+    const load = (path, dependencies) => {
+        const source = readFileSync(new URL(path, import.meta.url), "utf8");
+        const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+        const exports = {};
+        vm.runInNewContext(code, { exports, require: (name) => dependencies[name] });
+        return exports;
+    };
+    return load("../src/lib/canvas/canvas-video-options.ts", {
+        "@/lib/media-size": load("../src/lib/media-size.ts", {}),
+        "@/stores/use-config-store": {
+            NEWTAKE_MAX_DURATION_SECONDS: 20,
+            resolveModelRequestConfig: (value) => value,
+            resolveModelScript: () => "",
+            isNewtakeRequest: (value) => value.model.startsWith("newtake::"),
+        },
+    }).canvasVideoOptions;
+}
+const videoOptions = canvasOptions();
+
+test("切换到 Newtake 自动调整秒数，其他渠道缺少规格时使用原有范围", () => {
+    const next = videoOptions({ ...config, videoSeconds: "27" });
+    assert.equal(next.settings.videoSeconds, "20");
+    assert.match(next.notice, /27 秒 → 20 秒/);
+    assert.equal(next.frames, false);
+    const ordinary = videoOptions({ ...config, model: "test", videoSeconds: "27" });
+    assert.equal(ordinary.durations[0], 4);
+    assert.equal(ordinary.durations.at(-1), 30);
+    assert.equal(ordinary.notice, "");
+});
+
+test("先匹配清晰度，再按对应时长范围和固定档位选择最近值", () => {
+    const input = { ...config, model: "test", videoSeconds: "27", vquality: "1080p" };
+    const api = { sizes: ["720p", "480p"], seconds_max: 30, size_seconds_max: { "720p": 20 } };
+    const next = videoOptions(input, api);
+    assert.equal(next.settings.videoSeconds, "20");
+    assert.equal(next.settings.vquality, "720");
+    assert.equal(videoOptions({ ...input, ...next.settings }, api).notice, "");
+    const choices = videoOptions({ ...input, videoSeconds: "12" }, { ...api, seconds_options: ["5", "10", "15", "30"] });
+    assert.deepEqual(Array.from(choices.durations), [5, 10, 15]);
+    assert.equal(choices.settings.videoSeconds, "10");
+});
+
+test("已声明的模型时长范围和 2K 清晰度在画布保持不变", () => {
+    for (const videoSeconds of ["2", "45", "60"]) {
+        const options = videoOptions({ ...config, model: "test", videoSeconds, vquality: "2K" }, { sizes: ["720p", "2K"], seconds_min: 2, seconds_max: 60 });
+        assert.equal(options.settings.videoSeconds, videoSeconds);
+        assert.equal(options.settings.vquality, "2K");
+        assert.equal(options.notice, "");
+    }
+});

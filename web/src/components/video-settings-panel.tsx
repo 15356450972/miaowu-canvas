@@ -3,9 +3,10 @@ import { Slider } from "antd";
 import { useTranslation } from "react-i18next";
 
 import i18n from "@/i18n";
-import { ImageSettingsTheme } from "@/components/image-settings-panel";
+import { CustomDimensions, ImageSettingsTheme } from "@/components/image-settings-panel";
+import type { CanvasVideoOptions } from "@/lib/canvas/canvas-video-options";
 import { type CanvasTheme } from "@/lib/canvas-theme";
-import { clampVideoSeconds, computeVideoSize, inferVideoRatio, parseVideoResolution, readVideoDimensions, VIDEO_SECONDS_MAX, VIDEO_SECONDS_MIN, videoRatioOptions } from "@/lib/media-size";
+import { clampVideoSeconds, computeVideoSize, inferVideoRatio, parseVideoResolution, readVideoDimensions, videoResolutionName, VIDEO_SECONDS_MAX, VIDEO_SECONDS_MIN, videoRatioOptions } from "@/lib/media-size";
 import { cn } from "@/lib/utils";
 import { type AiConfig } from "@/stores/use-config-store";
 
@@ -24,18 +25,20 @@ export const videoSizeOptions = videoRatioOptions.map((item) => ({ value: item.v
 export const videoSecondsRange = { min: VIDEO_SECONDS_MIN, max: VIDEO_SECONDS_MAX };
 
 type VideoSettingsPanelProps = {
+    options?: CanvasVideoOptions;
     config: AiConfig;
     onConfigChange: (key: "vquality" | "size" | "videoSeconds" | "videoGenerateAudio" | "videoWatermark" | "videoMode", value: string) => void;
     theme: CanvasTheme;
     showTitle?: boolean;
+    compact?: boolean;
     className?: string;
 };
 
-export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = true, className = "w-[264px] space-y-2.5" }: VideoSettingsPanelProps) {
+export function VideoSettingsPanel({ options, config, onConfigChange, theme, showTitle = true, compact = false, className = "w-[264px] space-y-2.5" }: VideoSettingsPanelProps) {
     const { t } = useTranslation();
-    const seconds = Number(clampVideoSeconds(config.videoSeconds || "6"));
+    const seconds = Number(options?.settings.videoSeconds ?? clampVideoSeconds(config.videoSeconds));
     const videoMode = normalizeVideoModeValue(config.videoMode);
-    const resolution = parseVideoResolution(config.vquality);
+    const resolution = videoResolutionName(config.vquality).replace(/p$/, "");
     const selectedRatio = inferVideoRatio(config.size || "auto");
     const dimensions = readVideoDimensions(config.size || "auto", resolution, selectedRatio);
     const applySize = (nextResolution: string, ratio: string) => {
@@ -47,6 +50,18 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
         else applySize(nextResolution, selectedRatio);
     };
 
+    const allowDimensions = !options || options.custom;
+    const resolutions = options?.sizes?.length ? options.sizes.map((label) => ({ label, value: label.replace(/p$/, "") })) : resolutionOptions;
+    const ratios = videoRatioOptions.filter(({ value }) => (value !== "auto" || allowDimensions) && (!options?.ratios?.length || options.ratios.includes(value)));
+    const dimensionInputs = (
+        <div className={cn("grid items-center gap-1.5", compact ? "grid-cols-[0.8fr_1fr_auto_1fr]" : "grid-cols-[1fr_auto_1fr]")}>
+            {compact && <ResolutionInput value={resolution} onChange={selectResolution} />}
+            <DimensionInput prefix="W" value={dimensions.width} disabled={selectedRatio === "auto"} onChange={(value) => updateDimension("width", value, dimensions, onConfigChange)} />
+            <span className="font-mono text-xs text-teal-600/60 dark:text-teal-300/60">×</span>
+            <DimensionInput prefix="H" value={dimensions.height} disabled={selectedRatio === "auto"} onChange={(value) => updateDimension("height", value, dimensions, onConfigChange)} />
+        </div>
+    );
+
     return (
         <ImageSettingsTheme theme={theme}>
             <div className={cn("text-foreground", className)} onMouseDown={(event) => event.stopPropagation()}>
@@ -57,33 +72,27 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                             <span className="text-xs font-semibold tracking-wide text-foreground">{t("settingsPanels.video.title")}</span>
                         </div>
                         <span className="rounded-md border border-teal-500/25 bg-teal-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-teal-700 dark:text-teal-300">
-                            {resolution}p · {selectedRatio === "auto" ? t("settingsPanels.common.auto") : selectedRatio} · {seconds}s
+                            {options?.newtake ? "规格由模型决定" : `${videoResolutionName(resolution)} · ${selectedRatio === "auto" ? t("settingsPanels.common.auto") : selectedRatio}`}{!compact && ` · ${seconds}s`}
                         </span>
                     </div>
                 ) : null}
 
-                <SettingGroup title={t("settingsPanels.video.quality")}>
-                    <div className="grid grid-cols-4 gap-1.5">
-                        {resolutionOptions.map((item) => (
+                {!options?.newtake && <SettingGroup title={t("settingsPanels.video.quality")}>
+                    <div className={cn("grid gap-1.5", compact || !allowDimensions ? "grid-cols-3" : "grid-cols-4")}>
+                        {resolutions.map((item) => (
                             <OptionPill key={item.value} selected={resolution === item.value} onClick={() => selectResolution(item.value)}>
                                 {item.label}
                             </OptionPill>
                         ))}
-                        <ResolutionInput value={resolution} onChange={selectResolution} />
+                        {!compact && allowDimensions && <ResolutionInput value={resolution} onChange={selectResolution} />}
                     </div>
-                </SettingGroup>
+                </SettingGroup>}
 
-                <SettingGroup title={t("settingsPanels.video.size")}>
-                    <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-1.5">
-                        <DimensionInput prefix="W" value={dimensions.width} disabled={selectedRatio === "auto"} onChange={(value) => updateDimension("width", value, dimensions, onConfigChange)} />
-                        <span className="font-mono text-xs text-teal-600/60 dark:text-teal-300/60">×</span>
-                        <DimensionInput prefix="H" value={dimensions.height} disabled={selectedRatio === "auto"} onChange={(value) => updateDimension("height", value, dimensions, onConfigChange)} />
-                    </div>
-                </SettingGroup>
+                {allowDimensions && !compact && <SettingGroup title={t("settingsPanels.video.size")}>{dimensionInputs}</SettingGroup>}
 
-                <SettingGroup title={t("settingsPanels.video.ratio")}>
+                {!options?.newtake && <SettingGroup title={t("settingsPanels.video.ratio")}>
                     <div className="grid grid-cols-4 gap-1.5">
-                        {videoRatioOptions.map((item) => {
+                        {ratios.map((item) => {
                             const selected = selectedRatio === item.value;
                             return (
                                 <button
@@ -104,32 +113,32 @@ export function VideoSettingsPanel({ config, onConfigChange, theme, showTitle = 
                             );
                         })}
                     </div>
-                </SettingGroup>
+                </SettingGroup>}
 
-                <SettingGroup title={t("settingsPanels.video.seconds")}>
-                    <div className="flex items-center gap-2.5" onMouseDown={(event) => event.stopPropagation()}>
-                        <Slider className="min-w-0 flex-1 !my-1" min={VIDEO_SECONDS_MIN} max={VIDEO_SECONDS_MAX} step={1} value={seconds} onChange={(value) => onConfigChange("videoSeconds", String(Array.isArray(value) ? value[0] : value))} />
-                        <SecondsInput value={seconds} onCommit={(value) => onConfigChange("videoSeconds", String(value))} />
-                        <span className="shrink-0 font-mono text-[11px] text-muted-foreground">s</span>
-                    </div>
-                </SettingGroup>
-
-                <SettingGroup title={t("settingsPanels.video.mode")}>
-                    <div className="grid grid-cols-2 gap-1.5">
-                        {videoModeOptions.map((item) => (
-                            <OptionPill key={item.value} selected={videoMode === item.value} onClick={() => onConfigChange("videoMode", item.value)}>
-                                {t(`settingsPanels.video.modes.${item.labelKey}`)}
-                            </OptionPill>
-                        ))}
-                    </div>
-                </SettingGroup>
+                {allowDimensions && compact && <CustomDimensions dimensions={selectedRatio === "auto" ? undefined : dimensions}>{dimensionInputs}</CustomDimensions>}
+                {!compact && (
+                    <SettingGroup title={t("settingsPanels.video.seconds")}>
+                        <VideoSecondsControl durations={options?.durations} seconds={seconds} onChange={(value) => onConfigChange("videoSeconds", value)} />
+                    </SettingGroup>
+                )}
+                {!compact && (!options || options.frames) && (
+                    <SettingGroup title={t("settingsPanels.video.mode")}>
+                        <div className="grid grid-cols-2 gap-1.5">
+                            {videoModeOptions.map((item) => (
+                                <OptionPill key={item.value} selected={videoMode === item.value} onClick={() => onConfigChange("videoMode", item.value)}>
+                                    {t(`settingsPanels.video.modes.${item.labelKey}`)}
+                                </OptionPill>
+                            ))}
+                        </div>
+                    </SettingGroup>
+                )}
             </div>
         </ImageSettingsTheme>
     );
 }
 
 export function videoResolutionLabel(value: string) {
-    return `${parseVideoResolution(value)}p`;
+    return videoResolutionName(value);
 }
 
 export function videoSizeLabel(value: string) {
@@ -210,9 +219,28 @@ function ResolutionInput({ value, onChange }: { value: string; onChange: (value:
     );
 }
 
-function SecondsInput({ value, onCommit }: { value: number; onCommit: (value: number) => void }) {
+export function VideoSecondsControl({ seconds, durations, onChange }: { seconds: number; durations?: number[]; onChange: (seconds: string) => void }) {
+    const { t } = useTranslation();
+    const min = durations?.[0] ?? VIDEO_SECONDS_MIN;
+    const max = durations?.at(-1) ?? VIDEO_SECONDS_MAX;
+    if (durations && (min === max || durations.length !== max - min + 1)) {
+        return <div className="grid grid-cols-5 gap-1">{durations.map((value) => (
+            <OptionPill key={value} selected={value === seconds} onClick={() => onChange(String(value))}>{value}s</OptionPill>
+        ))}</div>;
+    }
+    return (
+        <div className="flex items-center gap-2.5" onMouseDown={(event) => event.stopPropagation()}>
+            <Slider className="min-w-0 flex-1 !my-1" ariaLabelForHandle={t("settingsPanels.video.seconds")} min={min} max={max} step={1} value={seconds} onChange={(value) => onChange(String(value))} />
+            <SecondsInput value={seconds} min={min} max={max} onCommit={(value) => onChange(String(value))} />
+            <span className="shrink-0 font-mono text-[11px] text-muted-foreground">s</span>
+        </div>
+    );
+}
+
+function SecondsInput({ value, min, max, onCommit }: { value: number; min: number; max: number; onCommit: (value: number) => void }) {
     const commit = (input: HTMLInputElement) => {
-        const next = Number(clampVideoSeconds(input.value));
+        if (input.value === String(value)) return;
+        const next = Math.max(min, Math.min(max, Math.round(Number(input.value) || value)));
         input.value = String(next);
         onCommit(next);
     };
@@ -221,8 +249,8 @@ function SecondsInput({ value, onCommit }: { value: number; onCommit: (value: nu
         <label className="flex h-7 w-[50px] shrink-0 overflow-hidden rounded-lg border border-border/80 bg-muted/55 font-mono text-[11px] text-foreground transition focus-within:border-teal-500/70 focus-within:bg-background">
             <input
                 type="number"
-                min={VIDEO_SECONDS_MIN}
-                max={VIDEO_SECONDS_MAX}
+                min={min}
+                max={max}
                 className="min-w-0 flex-1 bg-transparent px-1.5 text-center text-foreground outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                 defaultValue={value}
                 key={value}

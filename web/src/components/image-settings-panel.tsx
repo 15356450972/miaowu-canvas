@@ -26,12 +26,13 @@ type ImageSettingsPanelProps = {
     onConfigChange: (key: "quality" | "size" | "count" | "background", value: string) => void;
     theme: CanvasTheme;
     showTitle?: boolean;
+    compact?: boolean;
     className?: string;
     maxCount?: number;
     quickCount?: number;
 };
 
-export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = true, className = "w-[264px] space-y-2.5", maxCount = 15, quickCount = 10 }: ImageSettingsPanelProps) {
+export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = true, compact = false, className = "w-[264px] space-y-2.5", maxCount = 15, quickCount = 10 }: ImageSettingsPanelProps) {
     const { t } = useTranslation();
     const [snapDimensionToStep, setSnapDimensionToStep] = useState(true);
     const quality = config.quality || "auto";
@@ -51,6 +52,25 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
         onConfigChange("size", `${alignDimension(width, snapDimensionToStep)}x${alignDimension(height, snapDimensionToStep)}`);
     };
 
+    const dimensionInputs = (
+        <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+                <SettingTitle>{t("settingsPanels.image.size")}</SettingTitle>
+                <div className="flex items-center gap-1.5">
+                    <span className="text-[10px] text-muted-foreground">{t("settingsPanels.image.align16")}</span>
+                    <span title={t("settingsPanels.image.align16Hint")} onMouseDown={(event) => event.stopPropagation()}>
+                        <Switch size="small" checked={snapDimensionToStep} onChange={setSnapDimensionToStep} />
+                    </span>
+                </div>
+            </div>
+            <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-1.5">
+                <DimensionInput prefix="W" value={dimensions.width} disabled={selectedRatio === "auto"} alignToStep={snapDimensionToStep} onChange={(value) => updateDimension("width", value)} />
+                <span className="font-mono text-xs text-teal-600/60 dark:text-teal-300/60">×</span>
+                <DimensionInput prefix="H" value={dimensions.height} disabled={selectedRatio === "auto"} alignToStep={snapDimensionToStep} onChange={(value) => updateDimension("height", value)} />
+            </div>
+        </div>
+    );
+
     return (
         <ImageSettingsTheme theme={theme}>
             <div
@@ -68,7 +88,7 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                             <span className="text-xs font-semibold tracking-wide text-foreground">{t("settingsPanels.image.title")}</span>
                         </div>
                         <span className="rounded-md border border-teal-500/25 bg-teal-500/10 px-1.5 py-0.5 font-mono text-[10px] font-medium text-teal-700 dark:text-teal-300">
-                            {imageSizeLabel(activeSize)} · {count}张
+                            {imageSizeLabel(activeSize)}{!compact && ` · ${count}张`}
                         </span>
                     </div>
                 ) : null}
@@ -84,22 +104,7 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                     </div>
                 </div>
 
-                <div className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                        <SettingTitle>{t("settingsPanels.image.size")}</SettingTitle>
-                        <div className="flex items-center gap-1.5">
-                            <span className="text-[10px] text-muted-foreground">{t("settingsPanels.image.align16")}</span>
-                            <span title={t("settingsPanels.image.align16Hint")} onMouseDown={(event) => event.stopPropagation()}>
-                                <Switch size="small" checked={snapDimensionToStep} onChange={setSnapDimensionToStep} />
-                            </span>
-                        </div>
-                    </div>
-                    <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-1.5">
-                        <DimensionInput prefix="W" value={dimensions.width} disabled={selectedRatio === "auto"} alignToStep={snapDimensionToStep} onChange={(value) => updateDimension("width", value)} />
-                        <span className="font-mono text-xs text-teal-600/60 dark:text-teal-300/60">×</span>
-                        <DimensionInput prefix="H" value={dimensions.height} disabled={selectedRatio === "auto"} alignToStep={snapDimensionToStep} onChange={(value) => updateDimension("height", value)} />
-                    </div>
-                </div>
+                {!compact && dimensionInputs}
 
                 <div className="space-y-1.5">
                     <SettingTitle>{t("settingsPanels.image.resolution")}</SettingTitle>
@@ -138,6 +143,8 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                     </div>
                 </div>
 
+                {compact && <CustomDimensions dimensions={selectedRatio === "auto" ? undefined : dimensions}>{dimensionInputs}</CustomDimensions>}
+
                 <div className="flex items-center justify-between gap-2 rounded-lg border border-border/70 bg-muted/40 px-2.5 py-1.5">
                     <div className="min-w-0">
                         <div className="text-[10.5px] font-medium text-foreground">{t("settingsPanels.image.transparent")}</div>
@@ -148,19 +155,32 @@ export function ImageSettingsPanel({ config, onConfigChange, theme, showTitle = 
                     </span>
                 </div>
 
-                <div className="space-y-1.5">
-                    <SettingTitle>{t("settingsPanels.image.count")}</SettingTitle>
-                    <div className="grid grid-cols-4 gap-1.5">
-                        {Array.from({ length: quickCount }, (_, index) => index + 1).map((value) => (
-                            <OptionPill key={value} selected={count === value} onClick={() => onConfigChange("count", String(value))}>
-                                {t("settingsPanels.image.images", { count: value })}
-                            </OptionPill>
-                        ))}
-                        <CountInput value={count} max={maxCount} onChange={(value) => onConfigChange("count", String(value || 1))} />
+                {!compact && (
+                    <div className="space-y-1.5">
+                        <SettingTitle>{t("settingsPanels.image.count")}</SettingTitle>
+                        <div className="grid grid-cols-4 gap-1.5">
+                            {Array.from({ length: quickCount }, (_, index) => index + 1).map((value) => (
+                                <OptionPill key={value} selected={count === value} onClick={() => onConfigChange("count", String(value))}>
+                                    {t("settingsPanels.image.images", { count: value })}
+                                </OptionPill>
+                            ))}
+                            <CountInput value={count} max={maxCount} onChange={(value) => onConfigChange("count", String(value || 1))} />
+                        </div>
                     </div>
-                </div>
+                )}
             </div>
         </ImageSettingsTheme>
+    );
+}
+
+export function CustomDimensions({ dimensions, children }: { dimensions?: { width: number; height: number }; children: ReactNode }) {
+    return (
+        <details className="space-y-2 text-[11px] text-muted-foreground">
+            <summary className="cursor-pointer hover:text-foreground">
+                自定义尺寸{dimensions && ` · ${dimensions.width} × ${dimensions.height}`}
+            </summary>
+            {children}
+        </details>
     );
 }
 

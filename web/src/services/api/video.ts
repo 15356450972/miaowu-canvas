@@ -17,7 +17,7 @@ type VideoResponse = { id: string; status?: string; error?: { message?: string; 
 type ApiVideoResponse = VideoResponse | { code?: number | string; data?: VideoResponse | null; msg?: string; message?: string; error?: { message?: string } };
 type ApiEnvelope<T> = T | { code?: number | string; data?: T | null; msg?: string; message?: string; error?: { message?: string } };
 type RequestOptions = { signal?: AbortSignal };
-type VideoMediaOptions = RequestOptions & { videos?: ReferenceVideo[]; audios?: ReferenceAudio[] };
+type VideoMediaOptions = RequestOptions & { videos?: ReferenceVideo[]; audios?: ReferenceAudio[]; modelSeconds?: number };
 const apiText = (key: string, options?: Record<string, unknown>) => i18n.t(`apiErrors.${key}`, options);
 
 export type VideoGenerationResult = { blob?: Blob; url?: string; mimeType?: string };
@@ -228,7 +228,7 @@ async function createOpenAIVideoTask(config: AiConfig, model: string, prompt: st
     const imageUrls = await resolvePublicHttpUrls(references, options);
     const videoUrls = await resolvePublicHttpUrls(options?.videos || [], options);
     const audioUrls = await resolvePublicHttpUrls(options?.audios || [], options);
-    const seconds = Number(normalizeVideoSeconds(config.videoSeconds));
+    const seconds = options?.modelSeconds ?? Number(normalizeVideoSeconds(config.videoSeconds));
     const body: Record<string, unknown> = {
         model: modelOptionName(model),
         prompt,
@@ -400,6 +400,7 @@ function normalizeVideoSize(value: string, resolution?: string) {
 }
 
 function normalizeVideoResolution(value: string) {
+    if (/^[24]k$/i.test(value)) return value.toUpperCase();
     if (value === "low") return "480p";
     if (value === "auto" || value === "high" || value === "medium") return "720p";
     const resolution = value.replace(/p$/i, "") || "720";

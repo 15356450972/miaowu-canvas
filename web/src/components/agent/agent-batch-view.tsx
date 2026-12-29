@@ -3,6 +3,8 @@ import { App, Button, Input, InputNumber, Segmented, Select } from "antd";
 import { CircleCheck, CircleX, Clock3, FileUp, LoaderCircle, Play, RotateCcw, Square, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
+import { useCanvasModelPricing } from "@/components/canvas/use-canvas-model-pricing";
+import { nearestValue } from "@/lib/canvas/canvas-video-options";
 import { CanvasVideoSettingsPopover } from "@/components/canvas/canvas-video-settings-popover";
 import { ModelPicker } from "@/components/model-picker";
 import { canvasThemes } from "@/lib/canvas-theme";
@@ -18,7 +20,7 @@ const STATUS_ICON: Record<BatchTaskStatus, typeof Clock3> = { pending: Clock3, r
 const STATUS_COLOR: Partial<Record<BatchTaskStatus, string>> = { success: "#16a34a", error: "#dc2626" };
 
 function batchConfig(globalConfig: AiConfig, settings: BatchVideoSettings): AiConfig {
-    return { ...globalConfig, ...settings, model: resolveModelForCapability(globalConfig, settings.model, "video"), size: settings.size || globalConfig.size || defaultConfig.size };
+    return { ...globalConfig, ...settings, videoMode: "reference", model: resolveModelForCapability(globalConfig, settings.model, "video"), size: settings.size || globalConfig.size || defaultConfig.size };
 }
 
 export function AgentBatchView() {
@@ -35,7 +37,12 @@ export function AgentBatchView() {
     const { text, settings, concurrency, tasks, running, run, bindings, shotSeconds } = useCanvasBatchStore((state) => state.projects[projectId] || emptyCanvasBatchState);
     const { setBatchState, prepare, start, stop, clear, retry, retryFailed, applySettings, reconcile } = useCanvasBatchStore();
     const fileRef = useRef<HTMLInputElement>(null);
-    const config = batchConfig(globalConfig, settings);
+    const rawConfig = batchConfig(globalConfig, settings);
+    const { videoOptions } = useCanvasModelPricing(rawConfig, "video", false);
+    const config = { ...rawConfig, ...videoOptions?.settings };
+    const durations = videoOptions?.durations || [];
+    const minSeconds = durations[0] ?? VIDEO_SECONDS_MIN;
+    const maxSeconds = durations.at(-1) ?? VIDEO_SECONDS_MAX;
     const secondsSource = settings.secondsSource || "shot";
     const preview = useMemo(
         () => parseBatchShots(text).map((shot) => ({ ...shot, seconds: (shotSeconds || {})[shot.sequence] ?? shot.seconds, resolved: resolveBatchPrompt(shot.line, snapshot?.nodes || [], snapshot?.selectedNodeIds || [], bindings) })),
@@ -44,7 +51,7 @@ export function AgentBatchView() {
     const images = snapshot?.nodes.filter((node) => node.type === CanvasNodeType.Image && node.metadata?.content) || [];
     const unresolved = [...new Set(preview.flatMap((shot) => [...shot.resolved.missing, ...shot.resolved.ambiguous]))];
     const lineCount = preview.length;
-    const sameBatch = Boolean(lineCount && run?.projectId === projectId && tasks.length === lineCount && tasks.every((task, index) => task.line === preview[index].line && (task.seconds || "") === (preview[index].seconds || "")));
+    const sameBatch = Boolean(lineCount && run?.projectId === projectId && tasks.length === lineCount && tasks.every((task, index) => task.line === preview[index].line));
     const missingNodeCount = tasks.filter((task) => !snapshot?.nodes.some((node) => node.id === task.nodeId)).length;
     const prepared = sameBatch && !missingNodeCount;
     const canImport = hasCanvas && lineCount > 0 && !unresolved.length && !prepared && (!tasks.some((task) => task.status === "pending") || sameBatch);
@@ -57,6 +64,23 @@ export function AgentBatchView() {
         if (projectId && hydrated) reconcile(projectId);
     }, [projectId, snapshot?.nodes, hydrated, reconcile]);
 
+    useEffect(() => {
+        if (!projectId || !hydrated || !hasCanvas || busy || !videoOptions?.durations.length) return;
+        const next = { ...shotSeconds };
+        let changed = 0;
+        if (secondsSource === "shot") {
+            for (const shot of preview) {
+                if (!shot.seconds || durations.includes(Number(shot.seconds))) continue;
+                next[shot.sequence] = String(nearestValue(Number(shot.seconds), durations));
+                changed++;
+            }
+        }
+        if (!changed && !videoOptions.notice) return;
+        setBatchState(projectId, { settings: videoOptions.settings, shotSeconds: next });
+        applySettings(projectId, config);
+        message.info([videoOptions.notice, changed ? `已将 ${changed} 个分镜调整到最接近的可用时长` : ""].filter(Boolean).join("，"));
+    }, [applySettings, busy, config, durations, hasCanvas, hydrated, message, preview, projectId, secondsSource, setBatchState, shotSeconds, videoOptions]);
+
     // The panel emits resolution and dimensions consecutively. Merge against the latest
     // store state rather than this render's settings, or the second update loses the first.
     const changeSettings = (patch: BatchVideoSettings) => {
@@ -67,9 +91,10 @@ export function AgentBatchView() {
     const updateShotSeconds = (sequence: string, value: number | null) => {
         if (!projectId || !hydrated) return;
         const next = { ...shotSeconds };
-        if (value) next[sequence] = String(Math.max(VIDEO_SECONDS_MIN, Math.min(VIDEO_SECONDS_MAX, Math.round(value))));
+        if (value) next[sequence] = String(Math.max(minSeconds, Math.min(maxSeconds, Math.round(value))));
         else delete next[sequence];
         setBatchState(projectId, { shotSeconds: next });
+        applySettings(projectId, config);
     };
     const confirmGeneration = (mode: "pending" | "failed", taskId?: string) => {
         if (!isAiConfigReady(config, config.model)) return openConfigDialog(true);
@@ -125,7 +150,7 @@ export function AgentBatchView() {
                     <div className="text-xs font-medium">生成参数 · 导入后仍可修改</div>
                     <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_148px] items-center gap-2">
                         <ModelPicker className="canvas-compact-control h-10" config={config} value={config.model} capability="video" fullWidth onChange={(model) => changeSettings({ model })} onMissingConfig={() => openConfigDialog(true)} />
-                        <CanvasVideoSettingsPopover key={projectId} config={config} placement="bottomRight" secondsLabel={secondsSource === "shot" ? "分镜时长" : undefined} buttonClassName="canvas-compact-control !h-10 !w-full !justify-start !rounded-lg !px-2" onConfigChange={(key, value) => changeSettings({ [key]: value })} />
+                        <CanvasVideoSettingsPopover options={videoOptions && { ...videoOptions, frames: false }} key={projectId} config={config} placement="bottomRight" secondsLabel={secondsSource === "shot" ? "分镜时长" : undefined} buttonClassName="canvas-compact-control !h-10 !w-full !justify-start !rounded-lg !px-2" onConfigChange={(key, value) => changeSettings({ [key]: value })} />
                     </div>
                     <div className="flex items-center justify-between gap-2 text-sm">
                         <span style={{ color: theme.node.muted }}>分镜时长</span>
@@ -142,7 +167,7 @@ export function AgentBatchView() {
                             />
                             {secondsSource === "uniform" ? (
                                 <>
-                                    <InputNumber size="small" className="w-[70px]" min={VIDEO_SECONDS_MIN} max={VIDEO_SECONDS_MAX} precision={0} value={Number(config.videoSeconds) || VIDEO_SECONDS_MIN} onChange={(value) => changeSettings({ videoSeconds: String(Math.max(VIDEO_SECONDS_MIN, Math.min(VIDEO_SECONDS_MAX, Math.round(value || VIDEO_SECONDS_MIN)))) })} />
+                                    <InputNumber size="small" className="w-[70px]" min={minSeconds} max={maxSeconds} precision={0} value={Number(config.videoSeconds) || VIDEO_SECONDS_MIN} onChange={(value) => changeSettings({ videoSeconds: String(Math.max(minSeconds, Math.min(maxSeconds, Math.round(value || minSeconds)))) })} />
                                     <span style={{ color: theme.node.muted }}>秒</span>
                                 </>
                             ) : null}
@@ -210,7 +235,7 @@ export function AgentBatchView() {
                                 <summary className="cursor-pointer leading-5">{shot.sequence.padStart(3, "0")} · {shot.title}{shot.seconds ? ` · ${shot.seconds} 秒` : " · 未标注时长"} · {shot.resolved.refIds.length} 个参考{shot.resolved.missing.length || shot.resolved.ambiguous.length ? " · 待匹配" : ""}</summary>
                                 <div className="mt-1 flex items-center gap-2 leading-5" style={{ color: theme.node.muted }}>
                                     <span>时长</span>
-                                    <InputNumber size="small" className="w-[76px]" min={VIDEO_SECONDS_MIN} max={VIDEO_SECONDS_MAX} precision={0} value={shot.seconds ? Number(shot.seconds) : null} placeholder={String(config.videoSeconds || VIDEO_SECONDS_MIN)} disabled={secondsSource === "uniform"} onChange={(value) => updateShotSeconds(shot.sequence, value)} />
+                                    <InputNumber size="small" className="w-[76px]" min={minSeconds} max={maxSeconds} precision={0} value={shot.seconds ? Number(shot.seconds) : null} placeholder={String(config.videoSeconds || VIDEO_SECONDS_MIN)} disabled={secondsSource === "uniform"} onChange={(value) => updateShotSeconds(shot.sequence, value)} />
                                     <span>秒{secondsSource === "uniform" ? "（当前被统一时长覆盖）" : ""}</span>
                                 </div>
                                 <div className="mt-1 leading-5" style={{ color: theme.node.muted }}>参考：{shot.resolved.refIds.map((id) => images.find((node) => node.id === id)?.title).join("、") || "无"}</div>

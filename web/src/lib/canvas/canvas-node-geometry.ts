@@ -78,19 +78,47 @@ export function canUngroupSelectedNodes(selectedIds: Set<string>, nodes: CanvasN
     return nodes.some((node) => selectedIds.has(node.id) && (node.type === CanvasNodeType.Group || Boolean(node.metadata?.groupId)));
 }
 
-function emptyGroupIds(nodes: CanvasNodeData[], keepId?: string) {
-    const used = new Set(nodes.flatMap((node) => (node.type !== CanvasNodeType.Group && node.metadata?.groupId ? [node.metadata.groupId] : [])));
-    return new Set(nodes.filter((node) => node.type === CanvasNodeType.Group && node.id !== keepId && !used.has(node.id)).map((node) => node.id));
+// Remap tokens together with the edges. One group reference may become several resources.
+export function remapCanvasMentions(node: CanvasNodeData, replacements: Map<string, string[]>) {
+    const metadata = node.metadata;
+    if (!metadata || !replacements.size) return node;
+    const replace = (text?: string) => text?.replace(/@\[node:([^\]]+)\]/g, (token, id: string) =>
+        replacements.get(id)?.map((target) => `@[node:${target}]`).join("、") || token,
+    );
+    const prompt = replace(metadata.prompt);
+    const composerContent = replace(metadata.composerContent);
+    if (prompt === metadata.prompt && composerContent === metadata.composerContent) return node;
+    return { ...node, metadata: { ...metadata, prompt, composerContent } };
 }
 
-function withoutRemoved(nodes: CanvasNodeData[], connections: CanvasConnection[], removedIds: Set<string>) {
+function releaseGroups(original: CanvasNodeData[], nodes: CanvasNodeData[], connections: CanvasConnection[], removed: Set<string>, resources: GroupResources) {
+    const used = new Set(nodes.map((node) => node.metadata?.groupId));
+    for (const node of original) {
+        const id = node.metadata?.groupId;
+        if (id && !used.has(id)) removed.add(id);
+    }
+    const replacements = new Map([...removed].map((id) => [id, resources(id, original).map((child) => child.id)]));
+    const seen = new Set<string>();
+    const edges: CanvasConnection[] = [];
+    for (const edge of connections) {
+        const sources = replacements.get(edge.fromNodeId) ?? [edge.fromNodeId];
+        const targets = replacements.get(edge.toNodeId) ?? [edge.toNodeId];
+        for (const fromNodeId of sources) for (const toNodeId of targets) {
+            const key = JSON.stringify([fromNodeId, toNodeId]);
+            if (fromNodeId === toNodeId || seen.has(key)) continue;
+            seen.add(key);
+            edges.push(fromNodeId === edge.fromNodeId && toNodeId === edge.toNodeId ? edge : { id: `${edge.id}-${edges.length}`, fromNodeId, toNodeId });
+        }
+    }
     return {
-        nodes: nodes.filter((node) => !removedIds.has(node.id)),
-        connections: connections.filter((connection) => !removedIds.has(connection.fromNodeId) && !removedIds.has(connection.toNodeId)),
+        nodes: nodes.filter((node) => !removed.has(node.id)).map((node) => remapCanvasMentions(node, replacements)),
+        connections: edges,
     };
 }
 
-export function applyGroupSelection(selectedIds: Set<string>, nodes: CanvasNodeData[], connections: CanvasConnection[], group: CanvasNodeData) {
+type GroupResources = (groupId: string, nodes: CanvasNodeData[]) => CanvasNodeData[];
+
+export function applyGroupSelection(selectedIds: Set<string>, nodes: CanvasNodeData[], connections: CanvasConnection[], group: CanvasNodeData, resources: GroupResources) {
     const members = collectGroupMemberNodes(selectedIds, nodes);
     if (members.length < 2) return null;
     const memberIds = new Set(members.map((node) => node.id));
@@ -98,11 +126,11 @@ export function applyGroupSelection(selectedIds: Set<string>, nodes: CanvasNodeD
     const updated = nodes.filter((node) => !flattenedGroupIds.has(node.id)).map((node) => (memberIds.has(node.id) ? { ...node, metadata: { ...node.metadata, groupId: group.id } } : node));
     const insertAt = updated.findIndex((node) => memberIds.has(node.id));
     const withGroup = insertAt < 0 ? [...updated, group] : [...updated.slice(0, insertAt), group, ...updated.slice(insertAt)];
-    const next = withoutRemoved(withGroup, connections, new Set([...flattenedGroupIds, ...emptyGroupIds(withGroup, group.id)]));
+    const next = releaseGroups(nodes, withGroup, connections, flattenedGroupIds, resources);
     return { ...next, selectedIds: [group.id] };
 }
 
-export function applyUngroupSelection(selectedIds: Set<string>, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
+export function applyUngroupSelection(selectedIds: Set<string>, nodes: CanvasNodeData[], connections: CanvasConnection[], resources: GroupResources) {
     const flattenedGroupIds = selectedGroupIds(selectedIds, nodes);
     if (!flattenedGroupIds.size && !nodes.some((node) => selectedIds.has(node.id) && node.metadata?.groupId)) return null;
     const releasedIds = new Set<string>();
@@ -115,7 +143,7 @@ export function applyUngroupSelection(selectedIds: Set<string>, nodes: CanvasNod
             releasedIds.add(node.id);
             return { ...node, metadata: { ...node.metadata, groupId: undefined } };
         });
-    const next = withoutRemoved(updated, connections, new Set([...flattenedGroupIds, ...emptyGroupIds(updated)]));
+    const next = releaseGroups(nodes, updated, connections, flattenedGroupIds, resources);
     return { ...next, selectedIds: next.nodes.filter((node) => selectedIds.has(node.id) || releasedIds.has(node.id)).map((node) => node.id) };
 }
 

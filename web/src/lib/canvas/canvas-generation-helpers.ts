@@ -1,15 +1,16 @@
-import { defaultConfig, resolveModelForCapability, type AiConfig } from "@/stores/use-config-store";
+import { defaultConfig, resolveModelForCapability, resolveModelRequestConfig, resolveModelScript, type AiConfig } from "@/stores/use-config-store";
 import i18n from "@/i18n";
+import { computeVideoSize, inferVideoRatio } from "@/lib/media-size";
 import { fetchMiaowuTaskBlob } from "@/services/api/image";
 import { persistGeneratedImage } from "@/services/public-upload";
 import { resolveImageUrl, uploadImage } from "@/services/image-storage";
 import { resolveMediaUrl } from "@/services/file-storage";
 import { imageMetadata, referenceUrl } from "@/lib/canvas/canvas-node-factory";
-import type { NodeGenerationInput } from "@/components/canvas/canvas-node-generation";
+import type { NodeGenerationContext, NodeGenerationInput } from "@/components/canvas/canvas-node-generation";
 import type { CanvasNodeGenerationMode } from "@/components/canvas/canvas-node-prompt-panel";
 import type { CanvasImageAngleParams } from "@/components/canvas/canvas-node-angle-dialog";
 import type { ReferenceImage } from "@/types/image";
-import { CanvasNodeType, type CanvasAssistantSession, type CanvasConnection, type CanvasNodeData, type CanvasNodeMetadata } from "@/types/canvas";
+import { CanvasNodeType, type CanvasAssistantSession, type CanvasConnection, type CanvasNodeData, type CanvasNodeMetadata, type CanvasVideoRequest } from "@/types/canvas";
 
 export function imageExtension(dataUrl: string) {
     return dataUrl.match(/^data:image[/]([^;]+)/)?.[1] || dataUrl.match(/image[/]([^;]+)/)?.[1] || "png";
@@ -22,6 +23,36 @@ export function audioExtension(mimeType?: string) {
     if (mimeType?.includes("flac")) return "flac";
     if (mimeType?.includes("pcm")) return "pcm";
     return "mp3";
+}
+
+// Keep only the submitted parameters and the ordered media. Never persist channel credentials.
+export function videoRequestSnapshot(config: AiConfig, context: NodeGenerationContext): CanvasVideoRequest {
+    const { model, size, videoSeconds, vquality, videoMode, videoGenerateAudio, videoWatermark } = config;
+    return {
+        settings: { model, size, videoSeconds, vquality, videoMode, videoGenerateAudio, videoWatermark },
+        prompt: context.prompt.trim(),
+        referenceImages: context.referenceImages.map((image) => image.storageKey ? { ...image, dataUrl: "", url: image.publicUrl } : image),
+        referenceVideos: context.referenceVideos,
+        referenceAudios: context.referenceAudios,
+    };
+}
+
+export async function restoreVideoRequest(request: CanvasVideoRequest): Promise<NodeGenerationContext> {
+    const restoreMedia = async <T extends { storageKey?: string; url: string }>(item: T) => ({
+        ...item, url: await resolveMediaUrl(item.storageKey, item.storageKey ? "" : item.url),
+    });
+    const referenceVideos = await Promise.all(request.referenceVideos.map(restoreMedia));
+    const referenceAudios = await Promise.all(request.referenceAudios.map(restoreMedia));
+    const referenceImages = await Promise.all(request.referenceImages.map(async (image) => ({
+        ...image, dataUrl: await resolveImageUrl(image.storageKey, image.publicUrl || image.dataUrl),
+    })));
+    if (referenceImages.some((image) => !image.dataUrl) || [...referenceVideos, ...referenceAudios].some((item) => !item.url)) {
+        throw new Error(i18n.t("canvas.projectPage.referenceMissing"));
+    }
+    return {
+        prompt: request.prompt, referenceImages, referenceVideos, referenceAudios, textCount: 0,
+        imageCount: referenceImages.length, videoCount: referenceVideos.length, audioCount: referenceAudios.length,
+    };
 }
 
 export function generationReferenceUrls(context: { referenceImages: ReferenceImage[]; referenceVideos: Array<{ storageKey?: string; url?: string }>; referenceAudios?: Array<{ storageKey?: string; url?: string }> }) {
@@ -112,11 +143,17 @@ export async function hydrateAssistantImages(sessions: CanvasAssistantSession[])
     );
 }
 
+export const MAX_GENERATION_COUNT = 15;
+
 export function getGenerationCount(count: string) {
-    return Math.max(1, Math.min(15, Math.floor(Math.abs(Number(count)) || 1)));
+    return Math.max(1, Math.min(MAX_GENERATION_COUNT, Math.floor(Math.abs(Number(count)) || 1)));
 }
 
-export function getInputSummary(inputs: NodeGenerationInput[]) {
+export function getInputSummary(inputs: NodeGenerationInput[], composer?: string) {
+    if (composer?.trim()) {
+        const selected = new Set([...composer.matchAll(/@\[node:([^\]]+)\]/g)].map((match) => match[1]));
+        inputs = inputs.filter((input) => selected.has(input.nodeId));
+    }
     const resources = [...new Map(inputs.flatMap((input) => (input.type === "group" ? input.children : [input])).map((input) => [input.nodeId, input])).values()];
     return {
         textCount: resources.filter((input) => input.type === "text").length,
@@ -127,18 +164,24 @@ export function getInputSummary(inputs: NodeGenerationInput[]) {
 }
 
 export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | undefined, mode: CanvasNodeGenerationMode): AiConfig {
+    const model = resolveModelForCapability(config, node?.metadata?.model, mode);
+    const size = node?.metadata?.size || config.size || defaultConfig.size;
+    const vquality = node?.metadata?.vquality || config.vquality || defaultConfig.vquality;
+    const standardVideo = mode === "video" && !resolveModelScript(config, model);
+    const ratio = standardVideo ? inferVideoRatio(size) : "";
+    const referenceOnly = mode === "video" && (node?.type === CanvasNodeType.Video || (standardVideo && resolveModelRequestConfig(config, model).apiFormat !== "gemini"));
     return {
         ...config,
-        model: resolveModelForCapability(config, node?.metadata?.model, mode),
+        model,
         reasoningEffort: node?.metadata?.reasoningEffort || config.reasoningEffort || defaultConfig.reasoningEffort,
         quality: node?.metadata?.quality || config.quality || defaultConfig.quality,
-        size: node?.metadata?.size || config.size || defaultConfig.size,
+        size: standardVideo ? computeVideoSize(vquality, ratio === "auto" ? "16:9" : ratio) : size,
         background: node?.metadata?.background ?? config.background ?? defaultConfig.background,
         videoSeconds: node?.metadata?.seconds || config.videoSeconds || defaultConfig.videoSeconds,
-        vquality: node?.metadata?.vquality || config.vquality || defaultConfig.vquality,
+        vquality,
         videoGenerateAudio: node?.metadata?.generateAudio || config.videoGenerateAudio || defaultConfig.videoGenerateAudio,
         videoWatermark: node?.metadata?.watermark || config.videoWatermark || defaultConfig.videoWatermark,
-        videoMode: node?.metadata?.videoMode || config.videoMode || defaultConfig.videoMode,
+        videoMode: referenceOnly ? "reference" : node?.metadata?.videoMode || config.videoMode || defaultConfig.videoMode,
         audioVoice: node?.metadata?.audioVoice || config.audioVoice || defaultConfig.audioVoice,
         audioFormat: node?.metadata?.audioFormat || config.audioFormat || defaultConfig.audioFormat,
         audioSpeed: node?.metadata?.audioSpeed || config.audioSpeed || defaultConfig.audioSpeed,
@@ -165,7 +208,7 @@ export function withImageTaskMetadata(metadata: CanvasNodeMetadata, taskId?: str
 }
 
 export function hasResumableVideoTask(node: CanvasNodeData) {
-    return node.type === CanvasNodeType.Video && Boolean(node.metadata?.videoTaskId) && !node.metadata?.content;
+    return node.type === CanvasNodeType.Video && node.metadata?.status !== "idle" && Boolean(node.metadata?.videoTaskId) && !node.metadata?.content;
 }
 
 /** 生图任务已经拿到 task id（异步渠道）时，刷新后可以按 id 继续等结果。 */

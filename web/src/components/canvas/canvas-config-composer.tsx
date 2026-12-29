@@ -51,9 +51,8 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
     }, [inputs, mention]);
 
     useEffect(() => {
-        if (document.activeElement === editorRef.current) return;
         const editor = editorRef.current;
-        if (!editor) return;
+        if (!editor || (document.activeElement === editor && serializeEditor(editor) === value)) return;
         editor.textContent = "";
         tokens.forEach((token) => {
             if (token.type === "text") {
@@ -63,7 +62,7 @@ export function CanvasConfigComposer({ nodeId, nodes, value, inputs, connectedNo
             const input = referenceById.get(token.nodeId);
             if (input) editor.append(createReferenceChip(input, inputs, theme, setImagePreview));
         });
-    }, [inputs, referenceById, theme, tokens]);
+    }, [inputs, referenceById, theme, tokens, value]);
 
     const syncFromEditor = () => {
         const editor = editorRef.current;

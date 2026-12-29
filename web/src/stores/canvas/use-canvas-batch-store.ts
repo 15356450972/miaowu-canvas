@@ -7,7 +7,6 @@ import { NODE_DEFAULT_SIZE } from "@/constant/canvas";
 import { parseBatchShots, resolveBatchPrompt } from "@/lib/canvas/canvas-batch-prompt";
 import type { CanvasAgentOp, CanvasAgentSnapshot } from "@/lib/canvas/canvas-agent-ops";
 import { MEDIA_NODE_DISPLAY_EDGE, nodeSizeFromRatio } from "@/lib/canvas/canvas-node-size";
-import { VIDEO_SECONDS_MAX, VIDEO_SECONDS_MIN } from "@/lib/media-size";
 import { useAgentStore } from "@/stores/use-agent-store";
 import { createProtectedStorage } from "@/lib/localforage-storage";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
@@ -57,10 +56,10 @@ const tr = (key: string, options?: Record<string, unknown>) => i18n.t(`agent.bat
 const runMetadata = (config: AiConfig): CanvasNodeMetadata => ({ model: config.model, size: config.size, seconds: config.videoSeconds, vquality: config.vquality, generateAudio: config.videoGenerateAudio, watermark: config.videoWatermark, videoMode: config.videoMode });
 const normalizeSeconds = (value?: string) => {
     const seconds = Math.round(Number(value));
-    return value && String(value).trim() && Number.isFinite(seconds) ? String(Math.max(VIDEO_SECONDS_MIN, Math.min(VIDEO_SECONDS_MAX, seconds))) : undefined;
+    return value && String(value).trim() && Number.isFinite(seconds) ? String(seconds) : undefined;
 };
-const taskMetadata = (task: BatchTask, metadata: CanvasNodeMetadata, settings: BatchVideoSettings): CanvasNodeMetadata => {
-    const shot = normalizeSeconds(task.seconds);
+const taskMetadata = (task: BatchTask, metadata: CanvasNodeMetadata, { settings, shotSeconds }: CanvasBatchState): CanvasNodeMetadata => {
+    const shot = normalizeSeconds(shotSeconds?.[task.sequence] ?? task.seconds);
     const uniform = normalizeSeconds(settings.videoSeconds);
     // Shot annotations win by default; the unified duration is only a fallback for unannotated shots.
     const seconds = settings.secondsSource === "uniform" ? uniform || shot || metadata.seconds : shot || uniform || metadata.seconds;
@@ -141,7 +140,7 @@ export const useCanvasBatchStore = create<CanvasBatchStore>()(persist((set, get)
             const resolved = resolveBatchPrompt(task.line, nodes, project.run.selectedNodeIds, project.bindings);
             if (resolved.missing.length || resolved.ambiguous.length) throw new Error(tr("mentionMissing", { names: [...resolved.missing, ...resolved.ambiguous].map((name) => `@${name}`).join("、") }));
             patchTask(projectId, taskId, { status: "running", error: undefined, interrupted: undefined, prompt: resolved.prompt, refIds: resolved.refIds });
-            const metadata = { ...taskMetadata({ ...task, prompt: resolved.prompt }, project.run.metadata, project.settings), status: "loading" as const, errorDetails: undefined, videoTaskId: undefined, videoTaskProvider: undefined };
+            const metadata = { ...taskMetadata({ ...task, prompt: resolved.prompt }, project.run.metadata, project), status: "loading" as const, errorDetails: undefined, videoRequest: undefined, videoTaskId: undefined, videoTaskProvider: undefined };
             const ops: CanvasAgentOp[] = [
                 { type: "update_node", id: node.id, metadata },
                 { type: "delete_connections", ids: connections.filter((connection) => connection.toNodeId === node.id).map((connection) => connection.id) },
@@ -182,16 +181,15 @@ export const useCanvasBatchStore = create<CanvasBatchStore>()(persist((set, get)
             if (resolved.some((item) => item.missing.length || item.ambiguous.length)) return "unresolved";
             const tasks = shots.map((shot, index): BatchTask => {
                 const previous = sameBatch ? project.tasks[index] : undefined;
-                const seconds = (project.shotSeconds || {})[shot.sequence] ?? shot.seconds;
-                if (previous?.nodeId && nodes.some((node) => node.id === previous.nodeId)) return { ...previous, seconds, prompt: resolved[index].prompt, refIds: resolved[index].refIds };
-                return { ...shot, seconds, title: `${shot.sequence.padStart(3, "0")} · ${shot.title}`, id: nanoid(), nodeId: nanoid(), index, prompt: resolved[index].prompt, refIds: resolved[index].refIds, status: "pending" };
+                if (previous?.nodeId && nodes.some((node) => node.id === previous.nodeId)) return { ...previous, seconds: shot.seconds, prompt: resolved[index].prompt, refIds: resolved[index].refIds };
+                return { ...shot, title: `${shot.sequence.padStart(3, "0")} · ${shot.title}`, id: nanoid(), nodeId: nanoid(), index, prompt: resolved[index].prompt, refIds: resolved[index].refIds, status: "pending" };
             });
             const origin = nodes.length ? { x: Math.max(...nodes.map((node) => node.position.x + node.width)) + 160, y: Math.min(...nodes.map((node) => node.position.y)) } : { x: 0, y: 0 };
             const metadata = runMetadata(config);
             const size = nodeSizeFromRatio(metadata.size || "", MEDIA_NODE_DISPLAY_EDGE, MEDIA_NODE_DISPLAY_EDGE) || NODE_DEFAULT_SIZE[CanvasNodeType.Video];
             const cell = { width: size.width + GRID_GAP, height: size.height + GRID_GAP };
             const ops: CanvasAgentOp[] = tasks.filter((task) => !nodes.some((node) => node.id === task.nodeId)).flatMap((task): CanvasAgentOp[] => [
-                { type: "add_node", id: task.nodeId, nodeType: CanvasNodeType.Video, title: task.title, position: { x: origin.x + (task.index % GRID_COLUMNS) * cell.width, y: origin.y + Math.floor(task.index / GRID_COLUMNS) * cell.height }, ...size, metadata: { ...taskMetadata(task, metadata, project.settings), status: "idle" } },
+                { type: "add_node", id: task.nodeId, nodeType: CanvasNodeType.Video, title: task.title, position: { x: origin.x + (task.index % GRID_COLUMNS) * cell.width, y: origin.y + Math.floor(task.index / GRID_COLUMNS) * cell.height }, ...size, metadata: { ...taskMetadata(task, metadata, project), status: "idle" } },
                 ...task.refIds.map((fromNodeId): CanvasAgentOp => ({ type: "connect_nodes", fromNodeId, toNodeId: task.nodeId! })),
             ]);
             if (ops.length) context.applyOps(ops);
@@ -206,9 +204,9 @@ export const useCanvasBatchStore = create<CanvasBatchStore>()(persist((set, get)
             const ops = project.tasks.flatMap((task): CanvasAgentOp[] => {
                 const node = context.snapshot.nodes.find((item) => item.id === task.nodeId);
                 if ((task.status !== "pending" && task.status !== "error") || !node || node.metadata?.content || node.metadata?.status === "loading" || node.metadata?.status === "success") return [];
-                const next = taskMetadata(task, metadata, project.settings);
+                const next = taskMetadata(task, metadata, project);
                 const changed = Object.entries(next).some(([key, value]) => node.metadata?.[key as keyof CanvasNodeMetadata] !== value);
-                return [{ type: "update_node", id: node.id, metadata: { ...next, status: "idle", errorDetails: undefined, ...(changed ? { videoTaskId: undefined, videoTaskProvider: undefined } : {}) } }];
+                return [{ type: "update_node", id: node.id, metadata: { ...next, status: "idle", errorDetails: undefined, ...(changed ? { videoRequest: undefined, videoTaskId: undefined, videoTaskProvider: undefined } : {}) } }];
             });
             patchProject(projectId, { run: { ...project.run, metadata, bindings: { ...project.bindings } } });
             if (ops.length) context.applyOps(ops);

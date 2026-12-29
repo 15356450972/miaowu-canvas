@@ -91,19 +91,18 @@ function buildComposerGenerationContext(inputs: NodeGenerationInput[], prompt: s
         hasToken = true;
         nextPrompt += prompt.slice(lastIndex, match.index);
         const input = inputByNodeId.get(match[1]);
-        if (input) {
-            const labels = flattenGenerationInputs([input]).map((resource) => {
-                let label = labelByNodeId.get(resource.nodeId);
-                if (!label) {
-                    label = generationLabel(resource.type, counts[resource.type]++);
-                    labelByNodeId.set(resource.nodeId, label);
-                    if (resource.type === "text") textBlocks.push(textBlock(label, resource.text || ""));
-                    else selectedInputs.push(resource);
-                }
-                return resource.type === "text" ? `【${label}】` : label;
-            });
-            nextPrompt += labels.join("、");
-        }
+        if (!input) throw new Error(i18n.t("canvas.references.missing"));
+        const labels = flattenGenerationInputs([input]).map((resource) => {
+            let label = labelByNodeId.get(resource.nodeId);
+            if (!label) {
+                label = generationLabel(resource.type, counts[resource.type]++);
+                labelByNodeId.set(resource.nodeId, label);
+                if (resource.type === "text") textBlocks.push(textBlock(label, resource.text || ""));
+                else selectedInputs.push(resource);
+            }
+            return resource.type === "text" ? `【${label}】` : label;
+        });
+        nextPrompt += labels.join("、");
         lastIndex = match.index + match[0].length;
     }
 

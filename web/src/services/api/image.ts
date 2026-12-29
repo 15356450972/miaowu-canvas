@@ -920,7 +920,7 @@ function pickDreamEnum(value: string, enums?: string[]) {
     return enums[0];
 }
 
-function miaowuDreamSize(quality: string, size: string, enums?: string[]) {
+export function miaowuDreamSize(quality: string, size: string, enums?: string[]) {
     const dimensionEnums = (enums || []).filter((item) => parseImageDimensions(item));
     if (dimensionEnums.length) {
         const trimmed = size.trim();

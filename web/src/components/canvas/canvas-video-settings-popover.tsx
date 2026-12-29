@@ -4,11 +4,13 @@ import { ChevronDown, Settings2 } from "lucide-react";
 import { Button } from "antd";
 
 import { VideoSettingsPanel, videoModeLabel, videoResolutionLabel, videoSecondsLabel, videoSizeLabel } from "@/components/video-settings-panel";
+import type { CanvasVideoOptions } from "@/lib/canvas/canvas-video-options";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { useThemeStore } from "@/stores/use-theme-store";
 import type { AiConfig } from "@/stores/use-config-store";
 
 type CanvasVideoSettingsPopoverProps = {
+    options?: CanvasVideoOptions;
     config: AiConfig;
     onConfigChange: (key: keyof AiConfig, value: string) => void;
     buttonClassName?: string;
@@ -19,7 +21,7 @@ type CanvasVideoSettingsPopoverProps = {
     placement?: "topLeft" | "top" | "topRight" | "bottomLeft" | "bottom" | "bottomRight";
 };
 
-export function CanvasVideoSettingsPopover({ config, onConfigChange, buttonClassName, secondsLabel, compactSummary = false, placement = "topLeft" }: CanvasVideoSettingsPopoverProps) {
+export function CanvasVideoSettingsPopover({ options, config, onConfigChange, buttonClassName, secondsLabel, compactSummary = false, placement = "topLeft" }: CanvasVideoSettingsPopoverProps) {
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
     const buttonRef = useRef<HTMLSpanElement>(null);
     const panelRef = useRef<HTMLDivElement>(null);
@@ -33,6 +35,9 @@ export function CanvasVideoSettingsPopover({ config, onConfigChange, buttonClass
             const target = event.target;
             if (!(target instanceof Node)) return;
             if (buttonRef.current?.contains(target) || panelRef.current?.contains(target)) return;
+            // 外部按下时先触发输入框的失焦提交，再卸载面板。
+            const active = document.activeElement;
+            if (active instanceof HTMLInputElement && panelRef.current?.contains(active)) active.blur();
             setOpen(false);
         };
 
@@ -47,7 +52,11 @@ export function CanvasVideoSettingsPopover({ config, onConfigChange, buttonClass
         };
     }, [open]);
 
-    const panel = open && buttonRect ? <VideoSettingsPortal buttonRect={buttonRect} panelRef={panelRef} placement={placement} theme={theme} config={config} onConfigChange={onConfigChange} /> : null;
+    if (options?.newtake && compactSummary) return <span className="px-2 text-xs" style={{ color: theme.node.muted }}>规格由模型决定</span>;
+    const summary = options?.newtake ? "模型默认" : compactSummary
+        ? `${videoSizeLabel(config.size)} · ${videoResolutionLabel(config.vquality)}`
+        : `${videoResolutionLabel(config.vquality)} · ${videoSizeLabel(config.size)}`;
+    const panel = open && buttonRect ? <VideoSettingsPortal options={options} buttonRect={buttonRect} panelRef={panelRef} placement={placement} compact={compactSummary} theme={theme} config={config} onConfigChange={onConfigChange} /> : null;
 
     return (
         <>
@@ -55,9 +64,8 @@ export function CanvasVideoSettingsPopover({ config, onConfigChange, buttonClass
                 <Button size="small" type="text" className={buttonClassName || "!h-8 !max-w-[220px] !justify-start !rounded-full !px-2.5"} style={{ background: theme.node.fill, color: theme.node.text }} icon={compactSummary ? undefined : <Settings2 className="size-3.5" />} onClick={() => setOpen((current) => !current)}>
                     <span className="inline-flex min-w-0 items-center gap-1 truncate">
                         <span className="truncate">
-                            {compactSummary
-                                ? `${videoSizeLabel(config.size)} · ${videoResolutionLabel(config.vquality)}`
-                                : `${videoResolutionLabel(config.vquality)} · ${videoSizeLabel(config.size)} · ${secondsLabel || videoSecondsLabel(config.videoSeconds)} · ${videoModeLabel(config.videoMode)}`}
+                            {summary}
+                            {!compactSummary && ` · ${secondsLabel || videoSecondsLabel(config.videoSeconds)} · ${videoModeLabel(options && !options.frames ? "reference" : config.videoMode)}`}
                         </span>
                         {compactSummary ? <ChevronDown className="size-3 shrink-0 opacity-55" /> : null}
                     </span>
@@ -69,16 +77,20 @@ export function CanvasVideoSettingsPopover({ config, onConfigChange, buttonClass
 }
 
 function VideoSettingsPortal({
+    options,
     buttonRect,
     panelRef,
     placement,
+    compact,
     theme,
     config,
     onConfigChange,
 }: {
+    options?: CanvasVideoOptions;
     buttonRect: DOMRect;
     panelRef: RefObject<HTMLDivElement | null>;
     placement: CanvasVideoSettingsPopoverProps["placement"];
+    compact: boolean;
     theme: (typeof canvasThemes)[keyof typeof canvasThemes];
     config: AiConfig;
     onConfigChange: (key: keyof AiConfig, value: string) => void;
@@ -108,7 +120,7 @@ function VideoSettingsPortal({
             onClick={(event) => event.stopPropagation()}
         >
             <div className="pointer-events-none absolute inset-x-0 top-0 h-[2px] bg-gradient-to-r from-teal-400 via-cyan-400 to-sky-400 opacity-85" />
-            <VideoSettingsPanel config={config} onConfigChange={(key, value) => onConfigChange(key, value)} theme={theme} className="space-y-2.5" />
+            <VideoSettingsPanel options={options} compact={compact} config={config} onConfigChange={(key, value) => onConfigChange(key, value)} theme={theme} className="space-y-2.5" />
         </div>,
         document.body,
     );

@@ -5,7 +5,8 @@ import { useTranslation } from "react-i18next";
 import i18n from "@/i18n";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
-import { modelOptionLabel, modelOptionName, selectableModelsByCapability, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
+import type { ModelCost } from "@/lib/canvas/canvas-model-cost";
+import { findChannelModel, modelOptionLabel, modelOptionName, selectableModelsByCapability, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
 
 type ModelPickerProps = {
     config: AiConfig;
@@ -16,9 +17,10 @@ type ModelPickerProps = {
     fullWidth?: boolean;
     placeholder?: string;
     onMissingConfig?: () => void;
+    getCost?: (model: string) => ModelCost | undefined;
 };
 
-export function ModelPicker({ config, value, onChange, capability, className, fullWidth = false, placeholder, onMissingConfig }: ModelPickerProps) {
+export function ModelPicker({ config, value, onChange, capability, className, fullWidth = false, placeholder, onMissingConfig, getCost }: ModelPickerProps) {
     const { t } = useTranslation();
     const pickerId = useId();
     const [open, setOpen] = useState(false);
@@ -61,7 +63,7 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
             </SelectTrigger>
             <SelectContent
                 data-canvas-no-zoom
-                className="z-[1200] w-80 max-w-[calc(100vw-24px)] rounded-xl border border-border/70 bg-popover p-1 shadow-xl"
+                className={cn("z-[1200] w-80 max-w-[calc(100vw-24px)] rounded-xl border border-border/70 bg-popover p-1 shadow-xl", getCost && "w-96")}
                 position="popper"
                 align="start"
                 side="bottom"
@@ -71,8 +73,8 @@ export function ModelPicker({ config, value, onChange, capability, className, fu
             >
                 {options.length ? (
                     options.map((model) => (
-                        <SelectItem key={model} value={model} textValue={modelOptionLabel(config, model)}>
-                            <ModelLabel config={config} model={model} />
+                        <SelectItem key={model} value={model} textValue={modelOptionLabel(config, model)} className={getCost && "py-2 [&>span:last-child]:min-w-0 [&>span:last-child]:flex-1"}>
+                            <ModelLabel config={config} model={model} getCost={open ? getCost : undefined} />
                         </SelectItem>
                     ))
                 ) : (
@@ -91,7 +93,23 @@ function emptyModelLabel(config: AiConfig, capability?: ModelCapability) {
     return config.models.length ? i18n.t("settingsPanels.model.noMatch", { capability: label }) : i18n.t("settingsPanels.model.addFirst");
 }
 
-function ModelLabel({ config, model }: { config: AiConfig; model: string }) {
+function ModelLabel({ config, model, getCost }: { config: AiConfig; model: string; getCost?: ModelPickerProps["getCost"] }) {
+    if (getCost) {
+        const cost = getCost(model);
+        return (
+            <span className="flex w-full min-w-0 items-center gap-2" title={modelOptionLabel(config, model)}>
+                <ModelIcon model={model} />
+                <span className="min-w-0 flex-1">
+                    <span className="block truncate text-[13px] font-medium">{modelOptionName(model)}</span>
+                    <span className="block truncate text-xs opacity-60">{findChannelModel(config, model)?.channel.name}</span>
+                </span>
+                <span className="shrink-0 text-right tabular-nums">
+                    <span className={cn("block text-xs", cost?.estimated ? "font-medium text-primary" : "opacity-70")}>{cost?.label || "暂无报价"}</span>
+                    {cost?.detail && <span className="block text-[11px] opacity-60">{cost.detail}</span>}
+                </span>
+            </span>
+        );
+    }
     return (
         <span className="flex min-w-0 items-center gap-2">
             <ModelIcon model={model} />

@@ -1,3 +1,22 @@
+import type { ReferenceImage } from "./image";
+import type { ReferenceAudio, ReferenceVideo } from "./media";
+
+export type CanvasVideoRequest = {
+    settings: {
+        model: string;
+        size: string;
+        videoSeconds: string;
+        vquality: string;
+        videoMode: string;
+        videoGenerateAudio: string;
+        videoWatermark: string;
+    };
+    prompt: string;
+    referenceImages: ReferenceImage[];
+    referenceVideos: ReferenceVideo[];
+    referenceAudios: ReferenceAudio[];
+};
+
 export type Position = {
     x: number;
     y: number;
@@ -86,6 +105,7 @@ export type CanvasNodeMetadata = {
     mimeType?: string;
     bytes?: number;
     durationMs?: number;
+    videoRequest?: CanvasVideoRequest;
     videoTaskId?: string;
     imageTaskId?: string;
     videoTaskProvider?: "openai" | "gemini" | "newtake";

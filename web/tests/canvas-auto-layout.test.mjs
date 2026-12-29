@@ -104,3 +104,22 @@ test("小视频放大后按原行数排开，组外框包住所有镜头，行�
     assert.ok(box.width > b.position.x + b.width && box.height > c.position.y + c.height);
     assert.equal(nodes[1].width, 225);
 });
+
+const { applyUngroupSelection, remapCanvasMentions } = load("lib/canvas/canvas-node-geometry");
+
+test("取消分组保留输入顺序，拆分分组引用并去掉重复连线", () => {
+    const group = { id: "g", type: "group" };
+    const target = { id: "c", type: "config", metadata: { composerContent: "画面 @[node:g]" } };
+    const nodes = [group, video("a", 0, 0, "g"), video("b", 400, 0, "g"), target];
+    const result = applyUngroupSelection(new Set(["g"]), nodes, [link("g", "c"), link("b", "c")], (id, items) => items.filter((node) => node.metadata?.groupId === id));
+    assert.deepEqual(Array.from(result.connections, (edge) => edge.fromNodeId), ["a", "b"]);
+    assert.equal(result.nodes.at(-1).metadata.composerContent, "画面 @[node:a]、@[node:b]");
+    assert.equal(target.metadata.composerContent, "画面 @[node:g]");
+});
+
+test("粘贴更新两个编辑字段中的内部引用，保留外部引用", () => {
+    const metadata = { prompt: "@[node:a] @[node:x]", composerContent: "@[node:a] @[node:a]" };
+    const copy = remapCanvasMentions({ metadata }, new Map([["a", ["copy-a"]]]));
+    assert.equal(copy.metadata.prompt, "@[node:copy-a] @[node:x]");
+    assert.equal(copy.metadata.composerContent, "@[node:copy-a] @[node:copy-a]");
+});

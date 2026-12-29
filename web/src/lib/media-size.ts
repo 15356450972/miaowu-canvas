@@ -104,8 +104,14 @@ export function clampVideoSeconds(value: string) {
     return String(Math.max(VIDEO_SECONDS_MIN, Math.min(VIDEO_SECONDS_MAX, seconds)));
 }
 
+export function videoResolutionName(value: string) {
+    return /^[24]k$/i.test(value) ? value.toUpperCase() : `${parseVideoResolution(value)}p`;
+}
+
 export function parseVideoResolution(value: string | undefined) {
     const raw = String(value || "").trim().toLowerCase();
+    if (raw === "2k") return "1440";
+    if (raw === "4k") return "2160";
     if (raw === "low") return "480";
     if (raw === "auto" || raw === "high" || raw === "medium") return "720";
     const number = raw.replace(/p$/i, "");
