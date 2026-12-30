@@ -8,7 +8,7 @@ const priceFormat = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 6 })
 const money = (price: number) => `¥${priceFormat.format(price)}`;
 const units = { per_call: "次", per_image: "张", per_second: "秒" };
 
-export type ModelCost = { label: string; detail: string; estimated?: boolean };
+export type ModelCost = { label: string; detail: string; estimated?: boolean; amount?: number };
 
 function videoMismatch(api: NonNullable<ModelPricing["video_api"]>, size: string, seconds: number, ratio: string) {
     if (api.sizes?.length && !api.sizes.includes(size)) return `支持 ${api.sizes.join(" / ")}`;
@@ -40,5 +40,5 @@ export function estimateModelCost(item: ModelPricing, config: AiConfig, hasVideo
     if (!rule || !Number.isFinite(rule.price) || rule.price < 0) return startingPrice("以渠道实际结算为准");
     const quantity = !video ? getGenerationCount(config.count) : unit === "per_second" ? seconds : 1;
     const detail = `${money(rule.price)}/${units[unit]}${unit === "per_call" && quantity === 1 ? "" : ` × ${quantity}`}`;
-    return { label: `≈ ${money(rule.price * quantity)}`, detail, estimated: true };
+    return { label: `≈ ${money(rule.price * quantity)}`, detail, estimated: true, amount: rule.price * quantity };
 }

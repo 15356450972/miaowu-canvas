@@ -4,6 +4,12 @@ import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 export type BatchShot = { line: string; sequence: string; title: string; seconds?: string };
 export type ResolvedBatchPrompt = { prompt: string; refIds: string[]; missing: string[]; ambiguous: string[]; mentions: string[] };
 
+// Keep the order of @ references even after rebinding, then include independently linked images.
+export function batchImageRefs(resolved: string[], previous: string[], incoming: string[], nodes: CanvasNodeData[]) {
+    const linked = incoming.filter((id) => !previous.includes(id) && nodes.some((node) => node.id === id && node.type === CanvasNodeType.Image && node.metadata?.content));
+    return [...new Set([...resolved, ...linked])];
+}
+
 /** Scene/shot headings delimit shots: `1. [场景] - [镜头1 / 12s]`, `[场景A] + [场景B] - [镜头1/12s]`. Timeline ranges stay body text. */
 export function parseBatchShots(text: string): BatchShot[] {
     const headings = [...text.matchAll(/(?:(\d+)[.．、]\s*)?((?:[\[【](?!镜头)[^\]】\r\n]{1,80}[\]】](?:\s*[+＋]\s*)?)+)\s*[-—–]\s*[\[【](镜头[^\]】/\r\n]{0,20})(?:\s*\/\s*(\d+(?:\.\d+)?)\s*[sS秒])?\s*[\]】]/g)].filter(

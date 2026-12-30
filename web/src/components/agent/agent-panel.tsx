@@ -1,17 +1,50 @@
-import { useState, type PointerEvent as ReactPointerEvent } from "react";
+import { lazy, Suspense, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { motion } from "motion/react";
 import { useTranslation } from "react-i18next";
 
-import { LocalAgentPanel } from "./local-agent-panel";
+import { App, Button, Dropdown } from "antd";
+import { ChevronDown, PlugZap, RadioTower } from "lucide-react";
+import { useLocation, useParams } from "react-router-dom";
+
+import { ApiAgentPanel } from "./api-agent-panel";
+import { hasAgentUrlBootstrap } from "@/lib/agent/agent-url-bootstrap";
 import { canvasThemes } from "@/lib/canvas-theme";
 import { CANVAS_AGENT_PANEL_MOTION_MS, useAgentStore } from "@/stores/use-agent-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 
+const LocalAgentPanel = lazy(() => import("./local-agent-panel").then((module) => ({ default: module.LocalAgentPanel })));
+const modeKey = "canvas-agent-mode";
 const PANEL_MOTION_SECONDS = CANVAS_AGENT_PANEL_MOTION_MS / 1000;
 
 export function AgentPanel() {
     const { t } = useTranslation();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const { id } = useParams();
+    const location = useLocation();
+    const { message } = App.useApp();
+    const [local, setLocal] = useState(() => useAgentStore.getState().enabled || hasAgentUrlBootstrap(location.hash) || new URLSearchParams(location.search).has("agentUrl") || localStorage.getItem(modeKey) === "local");
+    const modePicker = (
+        <Dropdown trigger={["click"]} menu={{
+            selectedKeys: [local ? "local" : "api"],
+            items: [{ key: "api", label: "API 直连", icon: <RadioTower className="size-4" /> }, { key: "local", label: "本地 Agent", icon: <PlugZap className="size-4" /> }],
+            onClick: ({ key }) => {
+                if ((key === "local") === local) return;
+                const agent = useAgentStore.getState();
+                if (local && (agent.sending || agent.waiting || agent.pendingTool || agent.pendingApprovals.length)) {
+                    message.info("请先结束本地 Agent 当前操作");
+                    return;
+                }
+                if (local && agent.enabled) agent.disconnectAgent();
+                if (!local) agent.setAgentState({ activeTab: "setup" });
+                localStorage.setItem(modeKey, key);
+                setLocal(key === "local");
+            },
+        }}>
+            <Button type="text" size="small" aria-label="切换 Agent 模式" className="!gap-1 !px-1">
+                {local ? "本地" : "API 直连"}<ChevronDown className="size-3.5" />
+            </Button>
+        </Dropdown>
+    );
     const width = useAgentStore((state) => state.width);
     const [resizing, setResizing] = useState(false);
     const panelOpen = useAgentStore((state) => state.panelOpen);
@@ -56,7 +89,11 @@ export function AgentPanel() {
                 style={{ width, background: theme.node.panel, borderColor: theme.node.stroke, color: theme.node.text }}
             >
                 <button type="button" className="absolute inset-y-0 left-0 z-40 w-4 -translate-x-1/2 cursor-col-resize" onPointerDown={startResize} aria-label={t("agent.panel.resize")} />
-                <LocalAgentPanel embedded headless={!panelOpen && !panelClosing} />
+                {local ? (
+                    <Suspense fallback={null}><LocalAgentPanel embedded modePicker={modePicker} headless={!panelOpen && !panelClosing} /></Suspense>
+                ) : (
+                    <ApiAgentPanel key={id} modePicker={modePicker} hidden={!panelOpen && !panelClosing} />
+                )}
             </motion.aside>
         </motion.div>
     );

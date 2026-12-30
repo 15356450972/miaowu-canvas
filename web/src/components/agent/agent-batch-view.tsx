@@ -8,7 +8,7 @@ import { nearestValue } from "@/lib/canvas/canvas-video-options";
 import { CanvasVideoSettingsPopover } from "@/components/canvas/canvas-video-settings-popover";
 import { ModelPicker } from "@/components/model-picker";
 import { canvasThemes } from "@/lib/canvas-theme";
-import { parseBatchShots, resolveBatchPrompt } from "@/lib/canvas/canvas-batch-prompt";
+import { batchImageRefs, parseBatchShots, resolveBatchPrompt } from "@/lib/canvas/canvas-batch-prompt";
 import { VIDEO_SECONDS_MAX, VIDEO_SECONDS_MIN } from "@/lib/media-size";
 import { CanvasNodeType } from "@/types/canvas";
 import { batchConfig, emptyCanvasBatchState, hasTaskPrefix, useCanvasBatchStore, type BatchTaskStatus, type BatchVideoSettings } from "@/stores/canvas/use-canvas-batch-store";
@@ -20,7 +20,7 @@ const STATUS_ICON: Record<BatchTaskStatus, typeof Clock3> = { pending: Clock3, r
 const STATUS_LABEL: Record<BatchTaskStatus, string> = { pending: "待生成", running: "生成中", success: "已完成", error: "失败" };
 const STATUS_COLOR: Partial<Record<BatchTaskStatus, string>> = { success: "#16a34a", error: "#dc2626" };
 
-export function AgentBatchView() {
+export function AgentBatchView({ onChat }: { onChat?: () => void }) {
     const { t } = useTranslation();
     const { message, modal } = App.useApp();
     const theme = canvasThemes[useThemeStore((state) => state.theme)];
@@ -44,8 +44,16 @@ export function AgentBatchView() {
     const maxSeconds = durations.at(-1) ?? VIDEO_SECONDS_MAX;
     const secondsSource = settings.secondsSource || "shot";
     const preview = useMemo(
-        () => parseBatchShots(text).map((shot, index) => ({ ...shot, seconds: (shotSeconds || {})[shot.sequence] ?? shot.seconds, resolved: resolveBatchPrompt(shot.line, snapshot?.nodes || [], (tasks[index]?.line === shot.line && tasks[index].selectedNodeIds) || snapshot?.selectedNodeIds || [], bindings) })),
-        [text, snapshot?.nodes, snapshot?.selectedNodeIds, bindings, shotSeconds, tasks],
+        () => parseBatchShots(text).map((shot, index) => {
+            const task = tasks[index]?.line === shot.line ? tasks[index] : undefined;
+            const resolved = resolveBatchPrompt(shot.line, snapshot?.nodes || [], task?.selectedNodeIds || snapshot?.selectedNodeIds || [], bindings);
+            if (snapshot && task?.nodeId) {
+                const incoming = snapshot.connections.filter((link) => link.toNodeId === task.nodeId);
+                resolved.refIds = batchImageRefs(resolved.refIds, task.refIds, incoming.map((link) => link.fromNodeId), snapshot.nodes);
+            }
+            return { ...shot, seconds: shotSeconds?.[shot.sequence] ?? shot.seconds, resolved };
+        }),
+        [text, snapshot?.nodes, snapshot?.connections, snapshot?.selectedNodeIds, bindings, shotSeconds, tasks],
     );
     const images = snapshot?.nodes.filter((node) => node.type === CanvasNodeType.Image && node.metadata?.content) || [];
     const unresolved = [...new Set(preview.flatMap((shot) => [...shot.resolved.missing, ...shot.resolved.ambiguous]))];
@@ -160,7 +168,7 @@ export function AgentBatchView() {
                     </div>
                     <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-xs" style={{ color: theme.node.muted }}>
                         <span>添加到当前画布后，确认生成才会消耗额度。</span>
-                        <Button size="small" type="link" onClick={() => useAgentStore.getState().setAgentState({ activeTab: connected ? "chat" : "setup" })}>{connected ? "用对话添加" : "连接 Agent"}</Button>
+                        <Button size="small" type="link" onClick={onChat ?? (() => useAgentStore.getState().setAgentState({ activeTab: connected ? "chat" : "setup" }))}>{onChat || connected ? "用对话添加" : "连接 Agent"}</Button>
                     </div>
                 </div>
                 <fieldset disabled={!hasCanvas} className="min-w-0 space-y-2 border-0 p-0">

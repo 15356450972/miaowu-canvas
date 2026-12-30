@@ -31,7 +31,7 @@ type ResponseInputMessage =
     | { type: "function_call"; call_id: string; name: string; arguments: string; thoughtSignature?: string }
     | { role: "tool"; tool_call_id: string; content: string };
 
-type ResponseFunctionTool = {
+export type ResponseFunctionTool = {
     type: "function";
     function: {
         name: string;
@@ -571,7 +571,7 @@ async function requestStreamingResponse(config: AiConfig, body: Record<string, u
         signal: options?.signal,
     });
     if (!response.ok) throw new Error(await readFetchError(response, apiText("requestFailed")));
-    if (!response.body) {
+    if (!response.body || response.headers.get("content-type")?.includes("application/json")) {
         const payload = (await response.json()) as ResponseApiPayload;
         validateResponsePayload(payload);
         return parseToolResponse(payload);
@@ -658,7 +658,7 @@ function toGeminiToolOptions(tools: ResponseFunctionTool[], toolChoice: ToolChoi
     const functionDeclarations = tools.map((tool) => ({
         name: tool.function.name,
         description: tool.function.description,
-        parameters: tool.function.parameters,
+        parameters: Object.keys(tool.function.parameters.properties || {}).length ? tool.function.parameters : undefined,
     }));
     const functionCallingConfig =
         typeof toolChoice === "object"
@@ -678,7 +678,7 @@ async function requestGeminiStreamingResponse(config: AiConfig, body: Record<str
         signal: options?.signal,
     });
     if (!response.ok) throw new Error(await readFetchError(response, apiText("requestFailed")));
-    if (!response.body) {
+    if (!response.body || response.headers.get("content-type")?.includes("application/json")) {
         const payload = (await response.json()) as GeminiPayload;
         return parseGeminiToolResponse(payload);
     }
@@ -1250,6 +1250,40 @@ export async function requestEdit(config: AiConfig, prompt: string, references: 
     } catch (error) {
         throw new Error(readAxiosError(error, apiText("requestFailed")));
     }
+}
+
+export type AgentProtocol = "responses" | "chat";
+
+export async function requestCanvasAgent(config: AiConfig, protocol: AgentProtocol, messages: AiTextMessage[], tools: ResponseFunctionTool[], signal: AbortSignal, onDelta: (text: string) => void): Promise<ToolResponseResult> {
+    // Only the chosen text channel, this conversation and the public tool schemas belong in this request.
+    const channel = { ...resolveModelRequestConfig(config, config.model), systemPrompt: "" };
+    if (!channel.baseUrl.trim() || !channel.apiKey.trim()) throw new Error("请先配置文本模型的渠道地址和 API Key");
+    if (resolveModelScript(config, config.model)) {
+        if (tools.length) throw new Error("自定义脚本模型仅支持普通对话");
+        return { content: await requestImageQuestion({ ...config, systemPrompt: "" }, messages, onDelta, { signal }), toolCalls: [] };
+    }
+    if (channel.apiFormat === "gemini") {
+        const body = toGeminiBody(channel, messages, toGeminiToolOptions(tools, "auto"));
+        return requestGeminiStreamingResponse(channel, body, onDelta, { signal });
+    }
+    if (protocol === "responses") {
+        return requestStreamingResponse(channel, {
+            model: channel.model, input: toResponseInput(messages),
+            ...(tools.length ? { tools: tools.map(toResponseTool) } : {}),
+            ...(channel.reasoningEffort === "auto" ? {} : { reasoning: { effort: channel.reasoningEffort } }),
+        }, onDelta, { signal });
+    }
+    const response = await fetch(aiApiUrl(channel, "/chat/completions"), {
+        method: "POST", signal, headers: aiHeaders(channel, "application/json"),
+        body: JSON.stringify({ model: channel.model, messages, ...(tools.length ? { tools } : {}), stream: false }),
+    });
+    if (!response.ok) throw new Error(await readFetchError(response, apiText("requestFailed")));
+    const data = await response.json();
+    const choice = data?.choices?.[0];
+    if (!choice?.message || (choice.finish_reason && !["stop", "tool_calls"].includes(choice.finish_reason))) {
+        throw new Error(responseErrorMessage(data) || "模型未返回完整对话或工具调用，请核对接口类型");
+    }
+    return { content: stringValue(choice.message.content), toolCalls: choice.message.tool_calls ?? [] };
 }
 
 export async function requestImageQuestion(config: AiConfig, messages: AiTextMessage[], onDelta: (text: string) => void, options?: RequestOptions) {
