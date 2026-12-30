@@ -6,26 +6,30 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import semver from "semver";
 
-const repo = "15356450972/miaowu-canvas";
-const releaseApi = `https://api.github.com/repos/${repo}/releases/latest`;
+const releases = "https://github.com/15356450972/miaowu-canvas/releases/";
 class ReleaseError extends Error {}
 
-export function selectRelease(release, current, platform, arch) {
-    const tag = release.tag_name;
+async function selectRelease(getRedirect, fetch, current, platform, arch) {
+    const url = await getRedirect(releases + "latest");
+    const tag = url.startsWith(releases + "tag/") ? url.slice((releases + "tag/").length) : "";
     const version = /^desktop-v(\d+\.\d+\.\d+)$/.exec(tag)?.[1];
-    if (release.draft || release.prerelease || !semver.valid(version)) throw new ReleaseError("暂未找到桌面正式版");
+    if (!semver.valid(version)) throw new ReleaseError("暂未找到桌面正式版");
     if (!semver.gt(version, current)) return { version };
 
     const windows = platform === "win32" && arch === "x64";
     if (!windows && !(platform === "darwin" && arch === "arm64")) throw new ReleaseError("当前系统暂无匹配的安装包");
     const name = `Miaowu-Drama-${version}-${windows ? "Windows-x64.exe" : "macOS-arm64.dmg"}`;
-    const base = `https://github.com/${repo}/releases/download/${tag}/`;
-    const asset = release.assets.find((item) => item.name === name && item.browser_download_url === base + name);
-    if (!asset || !/^sha256:[a-f0-9]{64}$/.test(asset.digest) || !Number.isSafeInteger(asset.size) || asset.size <= 0) {
+    const base = `${releases}download/${tag}/`;
+    const response = await fetch(base + "desktop-update.json", { credentials: "omit", cache: "no-store" });
+    if (!response.ok) throw new ReleaseError("无法读取正式版更新清单，暂不下载");
+    const manifest = await response.json();
+    if (manifest.version !== version || !Array.isArray(manifest.files)) throw new ReleaseError("正式版更新清单不匹配");
+    const asset = manifest.files.find((item) => item.name === name);
+    if (!asset || !/^[a-f0-9]{64}$/.test(asset.sha256) || !Number.isSafeInteger(asset.size) || asset.size <= 0) {
         throw new ReleaseError("缺少对应安装包或校验信息");
     }
-    if (windows && !release.assets.some((item) => item.name === "latest.yml")) throw new ReleaseError("缺少 Windows 更新清单");
-    return { version, notes: release.body?.trim() || "", file: { name, base, size: asset.size, digest: asset.digest } };
+    if (windows && !manifest.files.some((item) => item.name === "latest.yml")) throw new ReleaseError("缺少 Windows 更新清单");
+    return { version, notes: manifest.notes?.trim() || "", file: { name, base, size: asset.size, digest: asset.sha256 } };
 }
 
 async function verify(path, file) {
@@ -35,7 +39,7 @@ async function verify(path, file) {
         hash.update(chunk);
         size += chunk.length;
     }
-    if (size !== file.size || `sha256:${hash.digest("hex")}` !== file.digest) throw new Error("更新文件校验失败");
+    if (size !== file.size || hash.digest("hex") !== file.digest) throw new Error("更新文件校验失败");
 }
 
 async function downloadDmg(fetch, directory, file, progress) {
@@ -68,7 +72,7 @@ async function downloadDmg(fetch, directory, file, progress) {
     }
 }
 
-export function createUpdates({ current, platform, arch, directory, fetch, createWindowsUpdater, openDmg, notify }) {
+export function createUpdates({ current, platform, arch, directory, getRedirect, fetch, createWindowsUpdater, openDmg, notify }) {
     const initial = { platform, current, status: "idle" };
     let state = initial;
     let ready;
@@ -86,9 +90,7 @@ export function createUpdates({ current, platform, arch, directory, fetch, creat
         set({ ...initial, status: "checking" });
         ready = undefined;
         try {
-            const response = await fetch(releaseApi, { credentials: "omit", cache: "no-store", headers: { Accept: "application/vnd.github+json" } });
-            if (!response.ok) throw new Error("检查失败");
-            const { version, notes, file } = selectRelease(await response.json(), current, platform, arch);
+            const { version, notes, file } = await selectRelease(getRedirect, fetch, current, platform, arch);
             if (!file) return set({ ...initial, version, notes, status: "current" });
             set({ ...initial, version, notes, status: "downloading", percent: 0 });
             if (platform === "win32") {

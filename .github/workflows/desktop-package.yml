@@ -114,18 +114,22 @@ jobs:
           dmg="Miaowu-Drama-${version#v}-macOS-arm64.dmg"
           test -s "$exe"
           test -s "$dmg"
-          ruby -ryaml -rdigest -e '
+          ruby -ryaml -rdigest -rjson -e '
             manifest = YAML.safe_load(File.read("latest.yml"), permitted_classes: [Time])
-            version, exe = ARGV
+            version, exe, dmg = ARGV
             files = manifest.fetch("files")
             abort "更新清单版本或文件不符" unless manifest["version"] == version && files.size == 1 && files.first["url"] == exe && !manifest["packages"]
             abort "Windows 安装包校验失败" unless files.first["sha512"] == Digest::SHA512.file(exe).base64digest
-          ' "${version#v}" "$exe"
-          sha256sum "$exe" "$dmg" latest.yml > SHA256SUMS.txt
+            assets = [exe, dmg, "latest.yml"].map do |name|
+              { name: name, size: File.size(name), sha256: Digest::SHA256.file(name).hexdigest }
+            end
+            File.write("desktop-update.json", JSON.generate(version: version, notes: File.read("../notes.md").strip, files: assets))
+          ' "${version#v}" "$exe" "$dmg"
+          sha256sum "$exe" "$dmg" latest.yml desktop-update.json > SHA256SUMS.txt
       - name: 创建草稿
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           version=$(cat VERSION)
           gh release create "desktop-$version" --draft --target "$GITHUB_SHA" --title "喵呜漫剧 $version" --notes-file notes.md \
-            "release/Miaowu-Drama-${version#v}-Windows-x64.exe" "release/Miaowu-Drama-${version#v}-macOS-arm64.dmg" release/latest.yml release/SHA256SUMS.txt
+            "release/Miaowu-Drama-${version#v}-Windows-x64.exe" "release/Miaowu-Drama-${version#v}-macOS-arm64.dmg" release/latest.yml release/desktop-update.json release/SHA256SUMS.txt

@@ -263,6 +263,23 @@ function openExternal(url) {
     if (/^(https?|mailto):/i.test(url)) void shell.openExternal(url);
 }
 
+// Electron 的 net.fetch 不提供重定向后的地址，用 HEAD 读取 GitHub 正式版标签。
+function getReleaseRedirect(url) {
+    return new Promise((resolve, reject) => {
+        const req = net.request({ url, method: "HEAD", redirect: "manual", credentials: "omit", cache: "no-store" });
+        req.once("redirect", (_status, _method, target) => {
+            resolve(target);
+            req.abort();
+        });
+        req.once("error", reject);
+        req.once("response", (response) => {
+            response.resume();
+            reject(new Error("未找到正式版地址"));
+        });
+        req.end();
+    });
+}
+
 function startUpdates() {
     if (!app.isPackaged || !["win32", "darwin"].includes(process.platform)) {
         ipcMain.handle("updates:state", () => null);
@@ -273,6 +290,7 @@ function startUpdates() {
         platform: process.platform,
         arch: process.arch,
         directory: join(app.getPath("userData"), "updates"),
+        getRedirect: getReleaseRedirect,
         fetch: (url, options) => net.fetch(url, options),
         createWindowsUpdater: (options) => new updater.NsisUpdater(options),
         openDmg: async (path) => {

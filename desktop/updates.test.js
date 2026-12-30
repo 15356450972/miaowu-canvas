@@ -5,17 +5,19 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { createUpdates, selectRelease } from "./updates.js";
+import { createUpdates } from "./updates.js";
 
 const version = "1.2.3";
 const payload = Buffer.from("mock installer");
 const current = "1.2.3-rc.4";
-const base = "https://github.com/15356450972/miaowu-canvas/releases/download/desktop-v1.2.3/";
+const releases = "https://github.com/15356450972/miaowu-canvas/releases/";
+const tagUrl = releases + "tag/desktop-v1.2.3";
+const base = releases + "download/desktop-v1.2.3/";
 const release = {
-    tag_name: "desktop-v" + version,
-    body: "更新说明",
-    assets: ["Miaowu-Drama-1.2.3-macOS-arm64.dmg", "Miaowu-Drama-1.2.3-Windows-x64.exe", "latest.yml"].map((name) => ({
-        name, browser_download_url: base + name, size: payload.length, digest: "sha256:" + createHash("sha256").update(payload).digest("hex"),
+    version,
+    notes: "更新说明",
+    files: ["Miaowu-Drama-1.2.3-macOS-arm64.dmg", "Miaowu-Drama-1.2.3-Windows-x64.exe", "latest.yml"].map((name) => ({
+        name, size: payload.length, sha256: createHash("sha256").update(payload).digest("hex"),
     })),
 };
 
@@ -27,10 +29,14 @@ async function fixture(t, params = {}) {
     const requests = [];
     const api = createUpdates({
         platform: "darwin", arch: "arm64", current, directory,
+        getRedirect: async (url) => {
+            assert.equal(url, releases + "latest");
+            return tagUrl;
+        },
         fetch: async (url) => {
             requests.push(url);
-            if (url === "https://api.github.com/repos/15356450972/miaowu-canvas/releases/latest") return Response.json(release);
-            assert.equal(url, release.assets[0].browser_download_url);
+            if (url === base + "desktop-update.json") return Response.json(release);
+            assert.equal(url, base + release.files[0].name);
             return new Response(payload);
         },
         notify: (state) => events.push(state),
@@ -40,25 +46,43 @@ async function fixture(t, params = {}) {
     return { ...api, directory, events, opened, requests };
 }
 
-test("only a newer desktop stable release for this OS and architecture is eligible", () => {
-    const select = (data, ver = current) => selectRelease(data, ver, "darwin", "arm64");
-    assert.equal(select(release).version, version);
-    assert.equal(select(release).file.name, release.assets[0].name);
-    assert.equal(select(release, version).file, undefined);
-    assert.equal(select(release, "1.3.0-rc.1").file, undefined);
-    for (const patch of [{ draft: true }, { prerelease: true }, { tag_name: "desktop-v1.2.4-rc.1" }, { tag_name: "v1.2.4" }, { assets: [] }]) {
-        assert.throws(() => select({ ...release, ...patch }));
+test("current or newer installations need only the public release redirect", async (t) => {
+    for (const current of [version, "1.3.0-rc.1"]) {
+        const api = await fixture(t, { current });
+        await api.check();
+        assert.equal(api.getState().status, "current");
+        assert.deepEqual(api.requests, []);
     }
-    for (const patch of [{ digest: null }, { browser_download_url: "https://example.invalid/file" }]) {
-        assert.throws(() => select({ ...release, assets: [{ ...release.assets[0], ...patch }] }));
+});
+
+test("reject non-stable tags, foreign redirects and unsupported architectures before downloading", async (t) => {
+    for (const url of [tagUrl + "-rc.1", releases + "tag/v1.2.3", "https://example.invalid/tag/desktop-v1.2.3", tagUrl + "/extra"]) {
+        const api = await fixture(t, { getRedirect: async () => url });
+        await api.check();
+        assert.equal(api.getState().status, "error");
+        assert.deepEqual(api.requests, []);
     }
-    assert.throws(() => selectRelease(release, current, "win32", "arm64"));
-    assert.throws(() => selectRelease({ ...release, assets: release.assets.slice(0, 2) }, current, "win32", "x64"));
+    const api = await fixture(t, { platform: "win32", arch: "arm64" });
+    await api.check();
+    assert.equal(api.getState().status, "error");
+    assert.deepEqual(api.requests, []);
+});
+
+test("the manifest must match the release, platform and file integrity fields", async (t) => {
+    for (const patch of [{ version: "1.2.4" }, { files: [] }, { files: [{ ...release.files[0], sha256: null }] }, { files: [{ ...release.files[0], size: 0 }] }]) {
+        const api = await fixture(t, { fetch: async () => Response.json({ ...release, ...patch }) });
+        await api.check();
+        assert.equal(api.getState().status, "error");
+        assert.ok(!api.events.some(s => s.status === "downloading"));
+    }
+    const api = await fixture(t, { platform: "win32", arch: "x64", fetch: async () => Response.json({ ...release, files: release.files.slice(0, 2) }) });
+    await api.check();
+    assert.match(api.getState().error, /Windows/);
 });
 
 test("Mac downloads once, reuses a verified DMG, and opens only on request", async (t) => {
     const api = await fixture(t);
-    await writeFile(join(api.directory, release.assets[0].name + ".part"), "partial");
+    await writeFile(join(api.directory, release.files[0].name + ".part"), "partial");
     await Promise.all([api.check(), api.check()]);
     assert.equal(api.getState().status, "ready");
     assert.equal(api.getState().notes, "更新说明");
@@ -83,18 +107,18 @@ test("Mac keeps the app open when the DMG cannot be opened, then reuses the down
     await api.check();
     await api.install();
     assert.equal(attempts, 2);
-    assert.equal(api.requests.filter((url) => url.startsWith(base)).length, 1);
+    assert.equal(api.requests.filter((url) => url.endsWith(".dmg")).length, 1);
 });
 
 test("network and corrupt downloads leave the running application alone, retry is explicit", async (t) => {
-    const api = await fixture(t, { fetch: async (url) => url.startsWith(base) ? new Response("wrong") : Response.json(release) });
+    const api = await fixture(t, { fetch: async (url) => url.endsWith(".dmg") ? new Response("wrong") : Response.json(release) });
     await api.check();
     assert.equal(api.getState().status, "error");
     assert.deepEqual(await readdir(api.directory), []);
     await api.install();
     assert.deepEqual(api.opened, []);
     let offline = true;
-    const other = await fixture(t, { current: version, fetch: async () => offline ? new Response("", { status: 503 }) : Response.json(release) });
+    const other = await fixture(t, { current: version, getRedirect: async () => { if (offline) throw new Error("offline"); return tagUrl; } });
     await other.check();
     assert.equal(other.getState().status, "error");
     offline = false;
@@ -105,7 +129,7 @@ test("network and corrupt downloads leave the running application alone, retry i
 test("revalidate the file before opening, including an already downloaded package", async (t) => {
     const api = await fixture(t);
     await api.check();
-    await writeFile(join(api.directory, release.assets[0].name), Buffer.alloc(payload.length));
+    await writeFile(join(api.directory, release.files[0].name), Buffer.alloc(payload.length));
     await api.install();
     assert.equal(api.getState().status, "error");
     assert.deepEqual(api.opened, []);
@@ -114,7 +138,7 @@ test("revalidate the file before opening, including an already downloaded packag
 test("Windows uses a matching stable manifest and only installs on confirmation", async (t) => {
     const updater = new EventEmitter();
     const installs = [];
-    const info = { version, files: [{ url: release.assets[1].name, sha512: createHash("sha512").update(payload).digest("base64") }] };
+    const info = { version, files: [{ url: release.files[1].name, sha512: createHash("sha512").update(payload).digest("base64") }] };
     const api = await fixture(t, {
         platform: "win32", arch: "x64",
         createWindowsUpdater: (options) => {
@@ -125,7 +149,7 @@ test("Windows uses a matching stable manifest and only installs on confirmation"
     });
     updater.checkForUpdates = async () => ({ isUpdateAvailable: true, updateInfo: info });
     updater.downloadUpdate = async () => {
-        const path = join(api.directory, release.assets[1].name);
+        const path = join(api.directory, release.files[1].name);
         await writeFile(path, payload);
         updater.emit("download-progress", { percent: 42 });
         return [path];
