@@ -177,6 +177,11 @@ registerRpcTool("canvas_create_project", "新建一个空白无限画布项目�
     open: z.boolean().optional().describe("是否立即跳转到该画布，默认 true"),
 });
 
+registerRpcTool("canvas_add_video_tasks", "向当前打开的画布追加待生成视频任务，支持 @图片名。只添加节点，用户在 Agent 任务面板确认后生成。", {
+    projectId: z.string().trim().min(1).describe("当前画布项目 ID"),
+    text: z.string().trim().min(1).describe("每行一个视频任务，或完整分镜"),
+});
+
 registerRpcTool("canvas_apply_ops", "对指定画布批量执行节点与连线操作（add_node、update_node、delete_node、connect_nodes、delete_connections、set_viewport）。", {
     projectId: z.string().optional().describe("画布项目 ID；省略时操作当前画布"),
     ops: z

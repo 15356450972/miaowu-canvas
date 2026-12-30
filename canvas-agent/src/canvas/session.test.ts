@@ -128,6 +128,23 @@ test("tool result is accepted only from the request client", async (t) => {
     assert.deepEqual(await result, { client: "first" });
 });
 
+test("追加视频任务只发给目标画布，拒绝空任务和已切换的画布", async (t) => {
+    const session = new CanvasSession();
+    const client = connect(session, "first");
+    t.after(() => client.close());
+    session.updateState(snapshot("current"), "first");
+    const input = { projectId: "current", text: "远景\n近景" };
+    await assert.rejects(session.callTool("canvas_add_video_tasks", { ...input, text: " " }));
+    await assert.rejects(session.callTool("canvas_add_video_tasks", { ...input, projectId: "other" }), /画布/);
+    assert.equal(client.event("tool_call"), undefined);
+    const result = session.callTool("canvas_add_video_tasks", input);
+    const call = client.event("tool_call");
+    assert.equal(field(call, "name"), "canvas_add_video_tasks");
+    assert.deepEqual(field(call, "input"), input);
+    session.resolveResult("first", { requestId: String(field(call, "requestId")), result: { added: 2, status: "queued" } });
+    assert.deepEqual(await result, { added: 2, status: "queued" });
+});
+
 test("生成状态查询由当前激活网页返回", async (t) => {
     const session = new CanvasSession();
     const first = connect(session, "first");

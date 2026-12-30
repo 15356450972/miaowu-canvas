@@ -11,11 +11,11 @@ import { useAgentStore } from "@/stores/use-agent-store";
 import { createProtectedStorage } from "@/lib/localforage-storage";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { useStorageStatusStore } from "@/stores/use-storage-status-store";
-import type { AiConfig } from "@/stores/use-config-store";
+import { defaultConfig, resolveModelForCapability, useConfigStore, type AiConfig } from "@/stores/use-config-store";
 import { CanvasNodeType, type CanvasNodeMetadata } from "@/types/canvas";
 
 export type BatchTaskStatus = "pending" | "running" | "success" | "error";
-export type BatchTask = { id: string; index: number; line: string; title: string; sequence: string; seconds?: string; prompt: string; refIds: string[]; nodeId?: string; status: BatchTaskStatus; error?: string; interrupted?: boolean };
+export type BatchTask = { id: string; index: number; line: string; title: string; sequence: string; seconds?: string; prompt: string; refIds: string[]; selectedNodeIds?: string[]; nodeId?: string; status: BatchTaskStatus; error?: string; interrupted?: boolean };
 /** `shot` follows each 分镜's own `镜头N/12s` annotation; `uniform` overrides every shot with one duration. */
 export type BatchSecondsSource = "shot" | "uniform";
 export type BatchVideoSettings = Partial<Pick<AiConfig, "model" | "size" | "vquality" | "videoSeconds" | "videoGenerateAudio" | "videoWatermark" | "videoMode">> & { secondsSource?: BatchSecondsSource };
@@ -38,7 +38,7 @@ type CanvasBatchStore = {
     projects: Record<string, CanvasBatchState>;
     hydrated: boolean;
     setBatchState: (projectId: string, patch: Partial<Pick<CanvasBatchState, "text" | "settings" | "concurrency" | "bindings" | "shotSeconds">>) => void;
-    prepare: (projectId: string, config: AiConfig, bindings?: Record<string, string>) => "ok" | "no-canvas" | "busy" | "empty" | "unresolved" | "stale-pending";
+    prepare: (projectId: string, config: AiConfig, appendText?: string) => "ok" | "draft" | "no-canvas" | "busy" | "empty" | "unresolved" | "stale-pending";
     start: (projectId: string, config: AiConfig) => void;
     stop: (projectId: string) => void;
     clear: (projectId: string) => boolean;
@@ -49,6 +49,14 @@ type CanvasBatchStore = {
 };
 
 export const emptyCanvasBatchState: CanvasBatchState = { text: "", settings: {}, concurrency: 3, bindings: {}, shotSeconds: {}, tasks: [], running: false, run: null };
+
+export function batchConfig(globalConfig: AiConfig, settings: BatchVideoSettings): AiConfig {
+    return { ...globalConfig, ...settings, videoMode: "reference", model: resolveModelForCapability(globalConfig, settings.model, "video"), size: settings.size || globalConfig.size || defaultConfig.size };
+}
+
+export function hasTaskPrefix(tasks: BatchTask[], shots: { line: string }[]) {
+    return tasks.every((task, index) => task.line === shots[index]?.line);
+}
 
 const GRID_COLUMNS = 4;
 const GRID_GAP = 48;
@@ -139,7 +147,7 @@ export const useCanvasBatchStore = create<CanvasBatchStore>()(persist((set, get)
                 void observeTask(projectId, taskId, node.id, true);
                 return;
             }
-            const resolved = resolveBatchPrompt(task.line, nodes, project.run.selectedNodeIds, project.bindings);
+            const resolved = resolveBatchPrompt(task.line, nodes, task.selectedNodeIds ?? project.run.selectedNodeIds, project.bindings);
             if (resolved.missing.length || resolved.ambiguous.length) throw new Error(tr("mentionMissing", { names: [...resolved.missing, ...resolved.ambiguous].map((name) => `@${name}`).join("、") }));
             patchTask(projectId, taskId, { status: "running", error: undefined, interrupted: undefined, prompt: resolved.prompt, refIds: resolved.refIds });
             const metadata = { ...taskMetadata({ ...task, prompt: resolved.prompt }, project.run.metadata, project), status: "loading" as const, errorDetails: undefined, videoRequest: undefined, videoTaskId: undefined, videoTaskProvider: undefined };
@@ -167,35 +175,47 @@ export const useCanvasBatchStore = create<CanvasBatchStore>()(persist((set, get)
                 return { projects: { ...state.projects, [projectId]: { ...project, ...patch, settings: patch.settings ? { ...project.settings, ...patch.settings } : project.settings } } };
             });
         },
-        prepare: (projectId, config, bindings) => {
+        prepare: (projectId, config, appendText) => {
             const context = activeContext(projectId);
             const project = get().projects[projectId] || emptyCanvasBatchState;
             if (!get().hydrated || !context) return "no-canvas";
             if (project.running || project.tasks.some((task) => task.status === "running")) return "busy";
             const { nodes, selectedNodeIds } = context.snapshot;
-            const nextBindings = bindings ?? project.bindings;
-            const shots = parseBatchShots(project.text);
+            const { tasks: previous, bindings } = project;
+            const draft = parseBatchShots(project.text);
+            if (appendText !== undefined && (draft.length !== previous.length || !hasTaskPrefix(previous, draft))) return "draft";
+            const text = appendText === undefined ? project.text : [project.text.trim(), appendText.trim()].filter(Boolean).join("\n");
+            const shots = appendText === undefined ? draft : parseBatchShots(text);
             if (!shots.length) return "empty";
-            const sameBatch = shots.length === project.tasks.length && project.tasks.every((task, index) => task.line === shots[index].line);
-            if (project.tasks.some((task) => task.status === "pending") && !sameBatch) return "stale-pending";
-            const resolved = shots.map((shot) => resolveBatchPrompt(shot.line, nodes, selectedNodeIds, nextBindings));
-            // Import is atomic: unresolved or ambiguous mentions never produce a partial batch.
-            if (resolved.some((item) => item.missing.length || item.ambiguous.length)) return "unresolved";
-            const tasks = shots.map((shot, index): BatchTask => {
-                const previous = sameBatch ? project.tasks[index] : undefined;
-                if (previous?.nodeId && nodes.some((node) => node.id === previous.nodeId)) return { ...previous, seconds: shot.seconds, prompt: resolved[index].prompt, refIds: resolved[index].refIds };
-                return { ...shot, title: `${shot.sequence.padStart(3, "0")} · ${shot.title}`, id: nanoid(), nodeId: nanoid(), index, prompt: resolved[index].prompt, refIds: resolved[index].refIds, status: "pending" };
-            });
+            const keep = hasTaskPrefix(previous, shots);
+            if (appendText !== undefined && (!keep || shots.length === previous.length)) return "stale-pending";
+            if (!keep && previous.some((task) => task.status === "pending")) return "stale-pending";
+            const tasks: BatchTask[] = [];
+            const added: BatchTask[] = [];
+            const nodeIds = new Set(nodes.map((node) => node.id));
+            for (const [index, shot] of shots.entries()) {
+                const existing = keep ? previous[index] : undefined;
+                if (existing && (appendText !== undefined || (existing.nodeId && nodeIds.has(existing.nodeId)))) {
+                    tasks.push(existing);
+                    continue;
+                }
+                const selection = existing?.selectedNodeIds ?? selectedNodeIds;
+                const { prompt, refIds, missing, ambiguous } = resolveBatchPrompt(shot.line, nodes, selection, bindings);
+                if (missing.length || ambiguous.length) return "unresolved";
+                const task: BatchTask = { ...shot, title: `${shot.sequence.padStart(3, "0")} · ${shot.title}`, id: nanoid(), nodeId: nanoid(), index, prompt, refIds, selectedNodeIds: selection, status: "pending" };
+                tasks.push(task);
+                added.push(task);
+            }
             const origin = nodes.length ? { x: Math.max(...nodes.map((node) => node.position.x + node.width)) + 160, y: Math.min(...nodes.map((node) => node.position.y)) } : { x: 0, y: 0 };
             const metadata = runMetadata(config);
             const size = nodeSizeFromRatio(metadata.size || "", MEDIA_NODE_DISPLAY_EDGE, MEDIA_NODE_DISPLAY_EDGE) || NODE_DEFAULT_SIZE[CanvasNodeType.Video];
             const cell = { width: size.width + GRID_GAP, height: size.height + GRID_GAP };
-            const ops: CanvasAgentOp[] = tasks.filter((task) => !nodes.some((node) => node.id === task.nodeId)).flatMap((task): CanvasAgentOp[] => [
-                { type: "add_node", id: task.nodeId, nodeType: CanvasNodeType.Video, title: task.title, position: { x: origin.x + (task.index % GRID_COLUMNS) * cell.width, y: origin.y + Math.floor(task.index / GRID_COLUMNS) * cell.height }, ...size, metadata: { ...taskMetadata(task, metadata, project), status: "idle" } },
+            const ops: CanvasAgentOp[] = added.flatMap((task, index): CanvasAgentOp[] => [
+                { type: "add_node", id: task.nodeId, nodeType: CanvasNodeType.Video, title: task.title, position: { x: origin.x + (index % GRID_COLUMNS) * cell.width, y: origin.y + Math.floor(index / GRID_COLUMNS) * cell.height }, ...size, metadata: { ...taskMetadata(task, metadata, project), status: "idle" } },
                 ...task.refIds.map((fromNodeId): CanvasAgentOp => ({ type: "connect_nodes", fromNodeId, toNodeId: task.nodeId! })),
             ]);
             if (ops.length) context.applyOps(ops);
-            set((state) => ({ projects: { ...state.projects, [projectId]: { ...project, tasks, bindings: { ...nextBindings }, running: false, run: { projectId, metadata, bindings: { ...nextBindings }, selectedNodeIds: [...selectedNodeIds] } } } }));
+            set((state) => ({ projects: { ...state.projects, [projectId]: { ...project, text, tasks, running: false, run: { projectId, metadata, bindings: { ...bindings }, selectedNodeIds: [...selectedNodeIds] } } } }));
             return "ok";
         },
         applySettings: (projectId, config) => {
@@ -325,6 +345,29 @@ export const useCanvasBatchStore = create<CanvasBatchStore>()(persist((set, get)
         };
     },
 }));
+
+export function addCanvasVideoTasks(input: Record<string, unknown>) {
+    const projectId = useAgentStore.getState().canvasContext?.snapshot.projectId;
+    if (!projectId || input.projectId !== projectId) throw new Error("目标画布未打开或已切换");
+    if (typeof input.text !== "string" || !input.text.trim()) throw new Error("请提供视频任务内容");
+    const batch = useCanvasBatchStore.getState();
+    const project = batch.projects[projectId] || emptyCanvasBatchState;
+    const config = batchConfig(useConfigStore.getState().config, project.settings);
+    const result = batch.prepare(projectId, config, input.text);
+    if (result !== "ok") {
+        const errors = {
+            "no-canvas": "当前画布或任务列表尚未就绪",
+            busy: "请等待正在生成的任务结束后再添加",
+            empty: "未识别到视频任务",
+            draft: "任务面板有未添加的草稿，请先处理草稿",
+            "stale-pending": "追加内容与已有任务的分镜格式不一致，请沿用原有格式",
+            unresolved: "有未匹配或重名的参考图，请检查 @图片名",
+        };
+        throw new Error(errors[result]);
+    }
+    const added = useCanvasBatchStore.getState().projects[projectId].tasks.slice(project.tasks.length);
+    return { projectId, added: added.length, nodeIds: added.map((task) => task.nodeId), status: "queued" };
+}
 
 /** Resolve only this project's result, including page teardown; never follow a new canvas. */
 function watchVideoNode(nodeId: string, projectId: string, seenLoading: boolean, before?: CanvasAgentSnapshot) {

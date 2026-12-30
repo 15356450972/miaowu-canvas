@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef } from "react";
 import { App, Button, Input, InputNumber, Segmented, Select } from "antd";
-import { CircleCheck, CircleX, Clock3, FileUp, LoaderCircle, Play, RotateCcw, Square, Trash2 } from "lucide-react";
+import { CircleCheck, CircleX, Clock3, FileUp, LoaderCircle, Play, Plus, RotateCcw, Square, Trash2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { useCanvasModelPricing } from "@/components/canvas/use-canvas-model-pricing";
@@ -11,17 +11,14 @@ import { canvasThemes } from "@/lib/canvas-theme";
 import { parseBatchShots, resolveBatchPrompt } from "@/lib/canvas/canvas-batch-prompt";
 import { VIDEO_SECONDS_MAX, VIDEO_SECONDS_MIN } from "@/lib/media-size";
 import { CanvasNodeType } from "@/types/canvas";
-import { emptyCanvasBatchState, useCanvasBatchStore, type BatchTaskStatus, type BatchVideoSettings } from "@/stores/canvas/use-canvas-batch-store";
+import { batchConfig, emptyCanvasBatchState, hasTaskPrefix, useCanvasBatchStore, type BatchTaskStatus, type BatchVideoSettings } from "@/stores/canvas/use-canvas-batch-store";
 import { useAgentStore } from "@/stores/use-agent-store";
-import { defaultConfig, resolveModelForCapability, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
+import { useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import { useThemeStore } from "@/stores/use-theme-store";
 
 const STATUS_ICON: Record<BatchTaskStatus, typeof Clock3> = { pending: Clock3, running: LoaderCircle, success: CircleCheck, error: CircleX };
+const STATUS_LABEL: Record<BatchTaskStatus, string> = { pending: "待生成", running: "生成中", success: "已完成", error: "失败" };
 const STATUS_COLOR: Partial<Record<BatchTaskStatus, string>> = { success: "#16a34a", error: "#dc2626" };
-
-function batchConfig(globalConfig: AiConfig, settings: BatchVideoSettings): AiConfig {
-    return { ...globalConfig, ...settings, videoMode: "reference", model: resolveModelForCapability(globalConfig, settings.model, "video"), size: settings.size || globalConfig.size || defaultConfig.size };
-}
 
 export function AgentBatchView() {
     const { t } = useTranslation();
@@ -31,34 +28,40 @@ export function AgentBatchView() {
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
     const isAiConfigReady = useConfigStore((state) => state.isAiConfigReady);
     const snapshot = useAgentStore((state) => state.canvasContext?.snapshot);
+    const focusNode = useAgentStore((state) => state.canvasContext?.focusNode);
+    const connected = useAgentStore((state) => state.connected);
     const projectId = snapshot?.projectId || "";
     const hydrated = useCanvasBatchStore((state) => state.hydrated);
     const hasCanvas = Boolean(projectId) && hydrated;
     const { text, settings, concurrency, tasks, running, run, bindings, shotSeconds } = useCanvasBatchStore((state) => state.projects[projectId] || emptyCanvasBatchState);
-    const { setBatchState, prepare, start, stop, clear, retry, retryFailed, applySettings, reconcile } = useCanvasBatchStore();
+    const { setBatchState, prepare, start, stop, clear, retry, retryFailed, applySettings, reconcile } = useCanvasBatchStore.getState();
     const fileRef = useRef<HTMLInputElement>(null);
     const rawConfig = batchConfig(globalConfig, settings);
-    const { videoOptions } = useCanvasModelPricing(rawConfig, "video", false);
+    const { videoOptions, getCost } = useCanvasModelPricing(rawConfig, "video", false);
     const config = { ...rawConfig, ...videoOptions?.settings };
     const durations = videoOptions?.durations || [];
     const minSeconds = durations[0] ?? VIDEO_SECONDS_MIN;
     const maxSeconds = durations.at(-1) ?? VIDEO_SECONDS_MAX;
     const secondsSource = settings.secondsSource || "shot";
     const preview = useMemo(
-        () => parseBatchShots(text).map((shot) => ({ ...shot, seconds: (shotSeconds || {})[shot.sequence] ?? shot.seconds, resolved: resolveBatchPrompt(shot.line, snapshot?.nodes || [], snapshot?.selectedNodeIds || [], bindings) })),
-        [text, snapshot?.nodes, snapshot?.selectedNodeIds, bindings, shotSeconds],
+        () => parseBatchShots(text).map((shot, index) => ({ ...shot, seconds: (shotSeconds || {})[shot.sequence] ?? shot.seconds, resolved: resolveBatchPrompt(shot.line, snapshot?.nodes || [], (tasks[index]?.line === shot.line && tasks[index].selectedNodeIds) || snapshot?.selectedNodeIds || [], bindings) })),
+        [text, snapshot?.nodes, snapshot?.selectedNodeIds, bindings, shotSeconds, tasks],
     );
     const images = snapshot?.nodes.filter((node) => node.type === CanvasNodeType.Image && node.metadata?.content) || [];
     const unresolved = [...new Set(preview.flatMap((shot) => [...shot.resolved.missing, ...shot.resolved.ambiguous]))];
     const lineCount = preview.length;
-    const sameBatch = Boolean(lineCount && run?.projectId === projectId && tasks.length === lineCount && tasks.every((task, index) => task.line === preview[index].line));
-    const missingNodeCount = tasks.filter((task) => !snapshot?.nodes.some((node) => node.id === task.nodeId)).length;
+    const keep = hasTaskPrefix(tasks, preview);
+    const sameBatch = Boolean(lineCount && run?.projectId === projectId && tasks.length === lineCount && keep);
+    const nodeIds = useMemo(() => new Set(snapshot?.nodes.map((node) => node.id)), [snapshot?.nodes]);
+    const missingNodeCount = tasks.filter((task) => !task.nodeId || !nodeIds.has(task.nodeId)).length;
     const prepared = sameBatch && !missingNodeCount;
-    const canImport = hasCanvas && lineCount > 0 && !unresolved.length && !prepared && (!tasks.some((task) => task.status === "pending") || sameBatch);
     const busy = running || tasks.some((task) => task.status === "running");
     const pendingCount = tasks.filter((task) => task.status === "pending").length;
+    const canImport = hasCanvas && lineCount > 0 && !unresolved.length && !prepared && (!pendingCount || keep);
+    const addCount = keep ? lineCount - tasks.length + missingNodeCount : lineCount;
     const failedCount = tasks.filter((task) => task.status === "error").length;
     const count = (status: BatchTaskStatus) => tasks.filter((task) => task.status === status).length;
+    const canGenerate = prepared && Boolean(videoOptions) && !unresolved.length;
 
     useEffect(() => {
         if (projectId && hydrated) reconcile(projectId);
@@ -102,14 +105,17 @@ export function AgentBatchView() {
         const total = taskId ? 1 : mode === "failed" ? failedCount + pendingCount : pendingCount;
         modal.confirm({
             title: `确认${mode === "failed" ? "重试" : "生成"} ${total} 个视频？`,
-            content: `使用当前显示的模型和参数，可能消耗渠道额度。${mode === "failed" && !taskId && pendingCount ? "本次同时继续待生成任务和重试失败项。" : ""}已完成和正在生成的任务不会改变；${secondsSource === "uniform" ? `所有镜头统一 ${config.videoSeconds || VIDEO_SECONDS_MIN} 秒。` : "各镜头沿用分镜标注的时长。"}`,
+            content: `使用当前显示的模型和参数，可能消耗渠道额度。${mode === "failed" && !taskId && pendingCount ? "本次同时继续待生成任务和重试失败项。" : ""}已完成和正在生成的任务不会改变。${secondsSource === "uniform" ? `所有镜头统一 ${config.videoSeconds || VIDEO_SECONDS_MIN} 秒。` : "各镜头沿用分镜标注的时长。"}`,
             okText: "确认生成", cancelText: "取消",
             onOk: () => {
                 if (useAgentStore.getState().canvasContext?.snapshot.projectId !== targetProjectId) return;
-                const currentConfig = batchConfig(globalConfig, useCanvasBatchStore.getState().projects[targetProjectId]?.settings || {});
-                if (taskId) retry(targetProjectId, taskId, currentConfig);
-                else if (mode === "failed") retryFailed(targetProjectId, currentConfig);
-                else start(targetProjectId, currentConfig);
+                if (useCanvasBatchStore.getState().projects[targetProjectId]?.tasks !== tasks) {
+                    message.warning("任务已变化，请重新确认");
+                    return;
+                }
+                if (taskId) retry(targetProjectId, taskId, config);
+                else if (mode === "failed") retryFailed(targetProjectId, config);
+                else start(targetProjectId, config);
             },
         });
     };
@@ -119,7 +125,15 @@ export function AgentBatchView() {
             title: "清空当前画布的批量内容？",
             content: "将清空提示词、资产匹配和任务记录，保留当前生成参数及并发设置。不会删除画布上的图片或视频，也不会影响其他画布。此操作不可撤销。",
             okText: "清空批量", okButtonProps: { danger: true }, cancelText: "取消",
-            onOk: () => { if (!clear(targetProjectId)) message.warning("请先停止排队，等待进行中的任务结束后再清空"); },
+            onOk: () => {
+                if (useAgentStore.getState().canvasContext?.snapshot.projectId !== targetProjectId) return;
+                const current = useCanvasBatchStore.getState().projects[targetProjectId];
+                if (current?.tasks !== tasks || current.text !== text) {
+                    message.warning("任务已变化，请重新确认");
+                    return;
+                }
+                if (!clear(targetProjectId)) message.warning("请先停止排队，等待进行中的任务结束后再清空");
+            },
         });
     };
     const importFile = async (file?: File) => {
@@ -128,7 +142,7 @@ export function AgentBatchView() {
         try {
             const content = await file.text();
             const current = useCanvasBatchStore.getState().projects[targetProjectId] || emptyCanvasBatchState;
-            if (current.running || current.tasks.some((task) => task.status === "running" || task.status === "pending")) return;
+            if (useAgentStore.getState().canvasContext?.snapshot.projectId !== targetProjectId || current.running || current.tasks.some((task) => task.status === "running")) return;
             setBatchState(targetProjectId, { text: [current.text.trim(), content.trim()].filter(Boolean).join("\n") });
             message.success(t("agent.batch.imported", { count: parseBatchShots(content).length }));
         } catch {
@@ -141,15 +155,18 @@ export function AgentBatchView() {
             <div className="space-y-3">
                 <div className="border-b pb-3" style={{ borderColor: theme.node.stroke }}>
                     <div className="flex items-center justify-between gap-2">
-                        <div className="truncate text-sm font-medium">当前画布 · {snapshot?.title || "未打开画布"}</div>
+                        <div className="truncate text-sm font-medium">视频任务 · {snapshot?.title || "未打开画布"}</div>
                         <Button type="text" size="small" icon={<Trash2 className="size-3.5" />} disabled={!hasCanvas || busy || (!text && !tasks.length && !Object.keys(bindings).length)} onClick={clearBatch}>清空批量</Button>
                     </div>
-                    <div className="mt-1 text-xs leading-5" style={{ color: theme.node.muted }}>提示词、生成参数和任务仅属于此画布，不与其他画布混用。</div>
+                    <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-xs" style={{ color: theme.node.muted }}>
+                        <span>添加到当前画布后，确认生成才会消耗额度。</span>
+                        <Button size="small" type="link" onClick={() => useAgentStore.getState().setAgentState({ activeTab: connected ? "chat" : "setup" })}>{connected ? "用对话添加" : "连接 Agent"}</Button>
+                    </div>
                 </div>
                 <fieldset disabled={!hasCanvas} className="min-w-0 space-y-2 border-0 p-0">
-                    <div className="text-xs font-medium">生成参数 · 导入后仍可修改</div>
+                    <div className="text-xs font-medium">生成参数</div>
                     <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_148px] items-center gap-2">
-                        <ModelPicker className="canvas-compact-control h-10" config={config} value={config.model} capability="video" fullWidth onChange={(model) => changeSettings({ model })} onMissingConfig={() => openConfigDialog(true)} />
+                        <ModelPicker getCost={getCost} className="canvas-compact-control h-10" config={config} value={config.model} capability="video" fullWidth onChange={(model) => changeSettings({ model })} onMissingConfig={() => openConfigDialog(true)} />
                         <CanvasVideoSettingsPopover options={videoOptions} key={projectId} config={config} placement="bottomRight" secondsLabel={secondsSource === "shot" ? "分镜时长" : undefined} buttonClassName="canvas-compact-control !h-10 !w-full !justify-start !rounded-lg !px-2" onConfigChange={(key, value) => changeSettings({ [key]: value })} />
                     </div>
                     <div className="flex items-center justify-between gap-2 text-sm">
@@ -179,24 +196,22 @@ export function AgentBatchView() {
                     </div>
                     <div className="text-xs leading-5" style={{ color: theme.node.muted }}>
                         {secondsSource === "uniform"
-                            ? `统一 ${config.videoSeconds || VIDEO_SECONDS_MIN} 秒会覆盖所有分镜标注；切回「按分镜标注」即按提示词里的【镜头N/12s】各自出片。`
-                            : "按分镜标注出片：提示词里【镜头N/12s】的秒数就是该镜头时长，没标注的镜头用统一秒数兜底。"}
-                        修改后自动用于待生成和失败任务，重试也使用新参数；已完成和生成中的任务保持不变。
+                            ? `待生成和重试的任务统一使用 ${config.videoSeconds} 秒。`
+                            : `支持 [场景] - [镜头1/6s] 格式。未标注时长时使用 ${config.videoSeconds} 秒。`}
                     </div>
                 </fieldset>
-                <div className="text-xs leading-5" style={{ color: theme.node.muted }}>粘贴完整分镜，按「1. [场景] - [镜头1 / 15.0s]」或「[场景A] + [场景B] - [镜头1/12s]」拆分，斜杠后的秒数即该镜头时长；也支持一行一条提示词。先将参考资产导入画布，再按 @名称 匹配。名称后请用空格或标点隔开正文。</div>
-                <Input.TextArea value={text} autoSize={{ minRows: 6, maxRows: 14 }} placeholder="在这里粘贴完整分镜提示词，或导入 txt…" disabled={!hasCanvas || busy || pendingCount > 0} onChange={(event) => setBatchState(projectId, { text: event.target.value })} />
+                <Input.TextArea aria-label="视频任务内容" value={text} autoSize={{ minRows: 4, maxRows: 14 }} placeholder="每行一个视频任务，可用 @图片名 引用画布图片，也可以粘贴完整分镜。" disabled={!hasCanvas || busy} onChange={(event) => setBatchState(projectId, { text: event.target.value })} />
                 <div className="flex items-center justify-between gap-2 text-xs" style={{ color: theme.node.muted }}>
                     <span>{t("agent.batch.lineCount", { count: lineCount })}</span>
-                    <Button size="small" type="text" icon={<FileUp className="size-3.5" />} disabled={!hasCanvas || busy || pendingCount > 0} onClick={() => fileRef.current?.click()}>{t("agent.batch.import")}</Button>
+                    <Button size="small" type="text" icon={<FileUp className="size-3.5" />} disabled={!hasCanvas || busy} onClick={() => fileRef.current?.click()}>{t("agent.batch.import")}</Button>
                     <input ref={fileRef} type="file" accept=".txt,.csv,text/plain" className="hidden" onChange={(event) => { void importFile(event.target.files?.[0]); event.target.value = ""; }} />
                 </div>
                 <div className="text-xs leading-5" style={{ color: theme.node.muted }}>
-                    {prepared || pendingCount
-                        ? "镜头已导入画布。下一步点右侧「开始批量生成」才会真正出片。"
-                        : unresolved.length
-                          ? `还有 ${unresolved.length} 个 @参考未匹配，先在下方指定图片，再导入画布。`
-                          : "先点「导入画布」把镜头放到画布上，导入成功后会出现可点的「开始批量生成」。"}
+                    {pendingCount > 0 && !keep ? (
+                        <>已有任务的内容已更改，请保留原文并在末尾追加。<Button type="link" size="small" onClick={() => setBatchState(projectId, { text: tasks.map((task) => task.line).join("\n") })}>恢复任务原文</Button></>
+                    ) : unresolved.length
+                        ? `还有 ${unresolved.length} 个 @参考未匹配，请在下方指定图片。`
+                        : tasks.length ? "在末尾另起一行，可以继续追加任务。" : null}
                 </div>
                 <div className="flex flex-wrap gap-2">
                     {busy ? (
@@ -205,31 +220,31 @@ export function AgentBatchView() {
                         <>
                             <Button
                                 type="text"
-                                icon={<FileUp className="size-4" />}
+                                icon={<Plus className="size-4" />}
                                 disabled={!canImport}
                                 onClick={() => {
-                                    const result = prepare(projectId, config, bindings);
-                                    if (result === "ok") message.success(`已导入 ${lineCount} 条到画布，可点「开始批量生成」`);
+                                    const result = prepare(projectId, config);
+                                    if (result === "ok") message.success(`已添加 ${addCount} 个视频任务到画布`);
                                     else if (result === "unresolved") message.warning("还有未匹配的 @参考，请先在下方指定图片");
                                     else if (result === "empty") message.warning("没有可导入的分镜");
                                     else if (result === "busy") message.warning("请先等待进行中的任务结束");
-                                    else if (result === "stale-pending") message.warning("已有待生成任务，请先生成或清空批量后再导入新内容");
+                                    else if (result === "stale-pending") message.warning("请保留已有任务并在末尾追加");
                                     else if (result === "no-canvas") message.warning(t("agent.batch.openCanvas"));
                                 }}
                             >
-                                {prepared ? "已导入画布" : sameBatch && missingNodeCount ? `重新导入缺失镜头（${missingNodeCount} 条）` : `① 导入画布（${lineCount} 条）`}
+                                {prepared ? "已添加到画布" : sameBatch ? `补回缺失任务（${missingNodeCount}）` : `${tasks.length && keep ? "追加" : "添加"}任务（${addCount}）`}
                             </Button>
-                            <Button type="primary" icon={<Play className="size-4" />} disabled={!hasCanvas || !pendingCount || missingNodeCount > 0} onClick={() => confirmGeneration("pending")}>
-                                {pendingCount ? `② 开始批量生成（${pendingCount} 条）` : "② 开始批量生成"}
+                            <Button type="primary" icon={<Play className="size-4" />} disabled={!canGenerate || !pendingCount} onClick={() => confirmGeneration("pending")}>
+                                {pendingCount ? `开始批量生成（${pendingCount} 条）` : "开始批量生成"}
                             </Button>
-                            {failedCount ? <Button type="text" icon={<RotateCcw className="size-4" />} disabled={!hasCanvas || missingNodeCount > 0} onClick={() => confirmGeneration("failed")}>{pendingCount ? "继续并重试失败项" : "按当前参数重试失败项"}（{failedCount + pendingCount}）</Button> : null}
+                            {failedCount ? <Button type="text" icon={<RotateCcw className="size-4" />} disabled={!canGenerate} onClick={() => confirmGeneration("failed")}>{pendingCount ? "继续并重试失败项" : "按当前参数重试失败项"}（{failedCount + pendingCount}）</Button> : null}
                         </>
                     )}
                 </div>
-                {sameBatch && missingNodeCount ? <div className="text-xs leading-5" style={{ color: theme.node.muted }}>有 {missingNodeCount} 个镜头节点已删除，可重新导入；仅补建缺失节点，不重复添加已有镜头。若参考图也被删除，请先重新导入参考资产。</div> : null}
+                {sameBatch && missingNodeCount ? <div className="text-xs leading-5" style={{ color: theme.node.muted }}>有 {missingNodeCount} 个视频节点已删除，可补回缺失任务。</div> : null}
                 {preview.length ? (
-                    <div className="space-y-2">
-                        <div className="text-xs" style={{ color: theme.node.muted }}>导入预览 · {preview.length} 个镜头 · 仅导入不会生成</div>
+                    <details className="space-y-2" open={!prepared || !!unresolved.length}>
+                        <summary className="cursor-pointer text-xs" style={{ color: theme.node.muted }}>{prepared ? "分镜时长与参考图" : "添加预览"} · {preview.length} 个镜头</summary>
                         {preview.map((shot, index) => (
                             <details key={index} className="border-b py-1.5 text-xs" style={{ borderColor: theme.node.stroke }}>
                                 <summary className="cursor-pointer leading-5">{shot.sequence.padStart(3, "0")} · {shot.title}{shot.seconds ? ` · ${shot.seconds} 秒` : " · 未标注时长"} · {shot.resolved.refIds.length} 个参考{shot.resolved.missing.length || shot.resolved.ambiguous.length ? " · 待匹配" : ""}</summary>
@@ -245,10 +260,10 @@ export function AgentBatchView() {
                         {[...new Set([...unresolved, ...Object.keys(bindings)])].map((name) => (
                             <div key={name} className="space-y-1">
                                 <div className="break-words text-xs" style={{ color: theme.node.muted }}>@{name} · {unresolved.includes(name) ? "未找到或存在同名，请指定参考图" : "已手动匹配"}</div>
-                                <Select className="w-full" size="small" showSearch optionFilterProp="label" allowClear placeholder="选择已导入画布的图片" value={bindings[name]} disabled={busy || (pendingCount > 0 && !missingNodeCount)} options={images.map((node) => ({ value: node.id, label: `${node.title} · ${node.id.slice(0, 6)}` }))} onChange={(id) => { const next = { ...bindings }; if (id) next[name] = id; else delete next[name]; setBatchState(projectId, { bindings: next }); }} />
+                                <Select className="w-full" size="small" showSearch optionFilterProp="label" allowClear placeholder="选择已导入画布的图片" value={bindings[name]} disabled={busy} options={images.map((node) => ({ value: node.id, label: `${node.title} · ${node.id.slice(0, 6)}` }))} onChange={(id) => { const next = { ...bindings }; if (id) next[name] = id; else delete next[name]; setBatchState(projectId, { bindings: next }); }} />
                             </div>
                         ))}
-                    </div>
+                    </details>
                 ) : null}
                 {!hasCanvas ? <div className="text-xs" style={{ color: theme.node.muted }}>{!hydrated ? "正在读取当前画布的批量记录…" : t("agent.batch.openCanvas")}</div> : null}
                 {tasks.length ? (
@@ -256,14 +271,16 @@ export function AgentBatchView() {
                         <div className="text-xs" style={{ color: theme.node.muted }}>{t("agent.batch.summary", { total: tasks.length, running: count("running"), pending: count("pending"), success: count("success"), error: count("error") })}</div>
                         {tasks.map((task) => {
                             const Icon = STATUS_ICON[task.status];
+                            const exists = task.nodeId && nodeIds.has(task.nodeId);
                             return (
-                                <div key={task.id} className="flex items-start gap-2 rounded-lg border px-2.5 py-2" style={{ borderColor: theme.node.stroke }}>
+                                <div key={task.id} className="flex items-start gap-2 border-b py-2" style={{ borderColor: theme.node.stroke }}>
                                     <Icon className={`mt-0.5 size-3.5 shrink-0 ${task.status === "running" ? "animate-spin" : ""}`} style={{ color: STATUS_COLOR[task.status] || theme.node.muted }} />
                                     <div className="min-w-0 flex-1">
-                                        <div className="line-clamp-2 text-xs leading-5" title={task.line}>{task.title}</div>
+                                        <button type="button" className="line-clamp-2 w-full text-left text-xs leading-5 enabled:hover:underline" title={t("canvas.sidePanel.focusNode")} disabled={!exists} onClick={() => task.nodeId && focusNode?.(task.nodeId)}>{task.title}</button>
                                         {task.error ? <div className="mt-0.5 line-clamp-2 text-[11px] leading-4 text-red-600" title={task.error}>{task.error}</div> : null}
                                     </div>
-                                    {task.status === "error" ? <Button size="small" type="text" className="!h-6 !w-6 !min-w-6 !p-0" title="按当前参数重试" icon={<RotateCcw className="size-3.5" />} disabled={!hasCanvas || busy || !snapshot?.nodes.some((node) => node.id === task.nodeId)} onClick={() => confirmGeneration("failed", task.id)} /> : null}
+                                    <span className="shrink-0 text-xs leading-5" style={{ color: STATUS_COLOR[task.status] || theme.node.muted }}>{STATUS_LABEL[task.status]}</span>
+                                    {task.status === "error" ? <Button size="small" type="text" className="!h-6 !w-6 !min-w-6 !p-0" title="按当前参数重试" icon={<RotateCcw className="size-3.5" />} disabled={!canGenerate || busy || !exists} onClick={() => confirmGeneration("failed", task.id)} /> : null}
                                 </div>
                             );
                         })}

@@ -7,6 +7,7 @@ import { imageAspectOptions, imageQualityOptions, imageScaleOptions } from "@/co
 import { videoResolutionOptions, videoSecondsRange, videoSizeOptions } from "@/components/video-settings-panel";
 import type { CanvasAgentSnapshot } from "@/lib/canvas/canvas-agent-ops";
 import { clampVideoSeconds } from "@/lib/media-size";
+import { addCanvasVideoTasks, useCanvasBatchStore } from "@/stores/canvas/use-canvas-batch-store";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { useAssetStore } from "@/stores/use-asset-store";
 import { modelOptionLabel, modelOptionName, normalizeModelOptionValue, selectableModelsByCapability, useConfigStore } from "@/stores/use-config-store";
@@ -17,6 +18,7 @@ import { useWorkbenchAgentStore } from "@/stores/use-workbench-agent-store";
 
 export const SITE_TOOL_NAMES = [
     "canvas_list_projects",
+    "canvas_add_video_tasks",
     "generation_get_status",
     "workbench_image_get_config",
     "workbench_image_generate",
@@ -39,6 +41,7 @@ function siteText(key: string, options?: Record<string, unknown>) {
 
 export const SITE_TOOL_LABELS: Record<SiteToolName, string> = {
     get canvas_list_projects() { return siteText("canvasList"); },
+    get canvas_add_video_tasks() { return siteText("addVideoTasks"); },
     get generation_get_status() { return siteText("generationStatus"); },
     get workbench_image_get_config() { return siteText("imageConfig"); },
     get workbench_image_generate() { return siteText("imageGenerate"); },
@@ -58,6 +61,9 @@ export async function runSiteTool(name: SiteToolName, input: SiteToolInput, navi
     switch (name) {
         case "canvas_list_projects":
             return listCanvasProjects(input);
+        case "canvas_add_video_tasks":
+            if (!context.canvasSnapshot || input.projectId !== context.canvasSnapshot.projectId) throw new Error("目标画布未打开或已切换");
+            return addCanvasVideoTasks(input);
         case "generation_get_status":
             return getGenerationStatus(input, context.canvasSnapshot);
         case "workbench_image_get_config":
@@ -89,11 +95,13 @@ function getGenerationStatus(input: SiteToolInput, canvasSnapshot?: CanvasAgentS
     const includeWorkbench = !nodeIds.size || Boolean(taskId);
 
     if (includeCanvas && canvasSnapshot) {
+        const batch = useCanvasBatchStore.getState().projects[canvasSnapshot.projectId];
+        const pending = new Set(batch?.tasks.filter((task) => task.status === "pending").map((task) => task.nodeId));
         canvasSnapshot.nodes.forEach((node) => {
-            const status = normalizeCanvasGenerationStatus(node.metadata?.status);
+            const status = pending.has(node.id) && node.metadata?.status === "idle" ? "queued" : normalizeCanvasGenerationStatus(node.metadata?.status);
             if (!status || (nodeIds.size && !nodeIds.has(node.id))) return;
             const metadata = node.metadata || {};
-            if (!nodeIds.size && node.type !== "config" && status !== "running" && status !== "failed" && !metadata.generationMode && !metadata.generationType && !metadata.model) return;
+            if (!nodeIds.size && node.type !== "config" && status !== "queued" && status !== "running" && status !== "failed" && !metadata.generationMode && !metadata.generationType && !metadata.model) return;
             tasks.push({ id: node.id, source: "canvas", status, kind: metadata.generationMode || node.type, title: node.title, prompt: compactPrompt(metadata.prompt || metadata.composerContent), projectId: canvasSnapshot.projectId, error: metadata.errorDetails });
         });
     }

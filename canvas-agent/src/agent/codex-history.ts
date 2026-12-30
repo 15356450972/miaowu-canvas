@@ -531,6 +531,7 @@ function aggregateItemStatus(statuses: string[]) {
 function toolHistorySummary(tool: string, item: unknown, input: unknown) {
     const result = parseToolResult(field(item, "result"));
     if (tool === "site_navigate") return `已打开${routeName(String(field(input, "path") || "/"))}`;
+    if (tool === "canvas_add_video_tasks") return `已添加 ${numberValue(field(result, "added"))} 个待生成视频任务`;
     if (tool === "canvas_list_projects") return `共 ${numberValue(field(result, "total"))} 个画布`;
     if (tool === "canvas_get_state") {
         const nodes = arrayValue(field(result, "nodes"));
@@ -703,6 +704,7 @@ function toolName(name: string) {
     if (name === "apply_patch" || name.endsWith("__apply_patch")) return "修改文件";
     if (name === "web__run" || name.endsWith("__web__run")) return "搜索资料";
     if (name === "site_navigate") return "打开页面";
+    if (name === "canvas_add_video_tasks") return "添加视频任务";
     if (name === "canvas_list_projects") return "画布列表";
     if (name === "canvas_apply_ops") return "画布操作";
     if (name === "canvas_get_state") return "读取画布";

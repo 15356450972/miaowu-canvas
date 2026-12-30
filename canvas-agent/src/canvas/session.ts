@@ -28,6 +28,7 @@ export const AGENT_PROTOCOL_VERSION = 6;
 const SITE_TOOLS = new Set<ToolName>([
     "site_navigate",
     "canvas_list_projects",
+    "canvas_add_video_tasks",
     "workbench_image_get_config",
     "workbench_image_generate",
     "workbench_video_get_config",
@@ -441,6 +442,7 @@ export class CanvasSession {
         if (!isToolName(name)) throw new Error(`未知工具：${String(name)}`);
         logger.info("MCP tool called", { name, input: rawInput, targetClientId: this.targetClientId });
         const input = parseToolInput(name, rawInput) as Record<string, unknown>;
+        if (name === "canvas_add_video_tasks" && this.canvasState?.projectId !== input.projectId) throw new Error("目标画布未打开或已切换");
         if (SITE_TOOLS.has(name)) {
             if (!this.clients.size) throw new Error("当前没有已连接网页");
             return await this.requestCanvasTool(name, input);

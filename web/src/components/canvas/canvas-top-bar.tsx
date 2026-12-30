@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, ChevronDown, Download, Home, Images, LayoutGrid, Loader2, Menu, PanelLeftClose, PanelLeftOpen, Plus, Redo2, Trash2, Undo2, Upload } from "lucide-react";
+import { ArrowLeft, Bot, ChevronDown, Download, Home, Images, LayoutGrid, Loader2, Menu, PanelLeftClose, PanelLeftOpen, Plus, Redo2, Trash2, Undo2, Upload } from "lucide-react";
 import { Link, useParams } from "react-router-dom";
 import { Dropdown, Modal, Tooltip } from "antd";
 import { useTranslation } from "react-i18next";
 
 import { UserStatusActions } from "@/components/layout/user-status-actions";
 import { canvasThemes } from "@/lib/canvas-theme";
+import { useCanvasBatchStore } from "@/stores/canvas/use-canvas-batch-store";
+import { useAgentStore } from "@/stores/use-agent-store";
 import { useCanvasSidePanelStore } from "@/stores/use-canvas-side-panel-store";
 import { useComicDramaStore } from "@/stores/use-comic-drama-store";
 import { useThemeStore } from "@/stores/use-theme-store";
@@ -35,9 +37,6 @@ export function CanvasTopBar({
     onRedo,
     canArrange,
     onArrange,
-    agentOpen,
-    compactAgentStatus,
-    onToggleAgent,
 }: {
     title: string;
     titleDraft: string;
@@ -63,9 +62,6 @@ export function CanvasTopBar({
     onRedo: () => void;
     canArrange: boolean;
     onArrange: () => void;
-    agentOpen: boolean;
-    compactAgentStatus: { connected: boolean; enabled: boolean; activity: string };
-    onToggleAgent: () => void;
 }) {
     const colorTheme = useThemeStore((state) => state.theme);
     const { id } = useParams();
@@ -88,16 +84,16 @@ export function CanvasTopBar({
 
     return (
         <>
-            <div className="pointer-events-none absolute left-0 right-0 top-0 z-50 flex h-12 items-center justify-between px-3">
+            <div className="@container pointer-events-none absolute left-0 right-0 top-0 z-50 flex h-12 items-center justify-between px-3">
                 <div className="pointer-events-auto flex min-w-0 items-center gap-1.5">
                     {drama && (
                         <Link
                             to={`/comic-drama/${drama.id}`}
                             title={`返回漫剧 · ${drama.title}`}
-                            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg px-1.5 text-xs transition hover:bg-black/5 dark:hover:bg-white/10"
+                            className="hidden h-8 shrink-0 items-center gap-1 rounded-lg px-1.5 text-xs transition @min-[270px]:inline-flex hover:bg-black/5 dark:hover:bg-white/10"
                             style={{ color: theme.node.text }}
                         >
-                            <ArrowLeft className="size-4" />返回漫剧
+                            <ArrowLeft className="size-4" /><span className="hidden @min-[780px]:inline">返回漫剧</span>
                         </Link>
                     )}
                     <Tooltip title={sidePanelOpen ? t("canvas.collapsePanel") : t("canvas.expandPanel")}>
@@ -105,7 +101,7 @@ export function CanvasTopBar({
                             type="button"
                             onClick={toggleSidePanel}
                             aria-label={sidePanelOpen ? t("canvas.collapsePanel") : t("canvas.expandPanel")}
-                            className="grid size-8 place-items-center rounded-lg transition hover:bg-black/5 dark:hover:bg-white/10"
+                            className="grid size-8 shrink-0 place-items-center rounded-lg transition hover:bg-black/5 dark:hover:bg-white/10"
                             style={{ color: theme.node.text }}
                         >
                             {sidePanelOpen ? <PanelLeftClose className="size-4" /> : <PanelLeftOpen className="size-4" />}
@@ -129,12 +125,12 @@ export function CanvasTopBar({
                             ],
                         }}
                     >
-                        <button type="button" className="grid size-8 place-items-center rounded-lg transition hover:bg-black/5 dark:hover:bg-white/10" style={{ color: theme.node.text }} aria-label={t("canvas.openMenu")}>
+                        <button type="button" className="hidden size-8 shrink-0 place-items-center rounded-lg transition hover:bg-black/5 dark:hover:bg-white/10 @min-[270px]:grid" style={{ color: theme.node.text }} aria-label={t("canvas.openMenu")}>
                             <Menu className="size-4" />
                         </button>
                     </Dropdown>
 
-                    <div ref={titleRef} className="flex min-w-0 items-center gap-2">
+                    <div ref={titleRef} className="hidden min-w-0 items-center gap-2 @min-[270px]:flex">
                         {isTitleEditing ? (
                             <input
                                 autoFocus
@@ -161,7 +157,7 @@ export function CanvasTopBar({
                     </div>
 
                     {typeof nodeCount === "number" ? (
-                        <div className="ml-1 hidden items-center gap-2 text-[11px] sm:flex" style={{ color: theme.node.muted }}>
+                        <div className="ml-1 hidden shrink-0 items-center gap-2 text-[11px] @min-[700px]:flex" style={{ color: theme.node.muted }}>
                             <span>节点 {nodeCount}</span>
                             <span className="opacity-40">·</span>
                             <span>已保存</span>
@@ -169,7 +165,7 @@ export function CanvasTopBar({
                     ) : null}
                 </div>
 
-                <div className="pointer-events-auto flex items-center gap-1">
+                <div className="pointer-events-auto flex shrink-0 items-center gap-1">
                     <Dropdown
                         trigger={["click"]}
                         placement="bottomRight"
@@ -179,19 +175,20 @@ export function CanvasTopBar({
                             { key: "selected-videos", disabled: !selectedVideoCount, label: t("canvas.export.selectedVideos", { count: selectedVideoCount }), onClick: () => onExportVideos(true) },
                         ] }}
                     >
-                        <button type="button" disabled={!videoCount || exportingVideos} aria-label={t("canvas.export.videos")} aria-busy={exportingVideos} title={t("canvas.export.videosHint")} className="flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2 text-xs font-medium transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-35 dark:hover:bg-white/10" style={{ color: theme.node.text }}>
+                        <button type="button" disabled={!videoCount || exportingVideos} aria-label={t("canvas.export.videos")} aria-busy={exportingVideos} title={t("canvas.export.videosHint")} className="hidden h-8 shrink-0 items-center gap-1.5 rounded-lg px-2 text-xs font-medium transition hover:bg-black/5 @min-[270px]:flex disabled:cursor-not-allowed disabled:opacity-35 dark:hover:bg-white/10" style={{ color: theme.node.text }}>
                             {exportingVideos ? <Loader2 className="size-3.5 animate-spin" /> : <Download className="size-3.5" />}
-                            <span>{t("canvas.export.videos")}</span>
+                            <span className="hidden @min-[640px]:inline">{t("canvas.export.videos")}</span>
                             <ChevronDown className="size-3 opacity-50" />
                         </button>
                     </Dropdown>
                     <Tooltip title={t("canvas.layout.hint")}>
-                        <button type="button" disabled={!canArrange} onClick={onArrange} aria-label={t("canvas.layout.arrange")} className="flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2 text-xs font-medium transition hover:bg-black/5 disabled:cursor-not-allowed disabled:opacity-35 dark:hover:bg-white/10" style={{ color: theme.node.text }}>
+                        <button type="button" disabled={!canArrange} onClick={onArrange} aria-label={t("canvas.layout.arrange")} className="hidden h-8 shrink-0 items-center gap-1.5 rounded-lg px-2 text-xs font-medium transition hover:bg-black/5 @min-[270px]:flex disabled:cursor-not-allowed disabled:opacity-35 dark:hover:bg-white/10" style={{ color: theme.node.text }}>
                             <LayoutGrid className="size-3.5" />
-                            <span>{t("canvas.layout.arrange")}</span>
+                            <span className="hidden @min-[640px]:inline">{t("canvas.layout.arrange")}</span>
                         </button>
                     </Tooltip>
-                    <UserStatusActions variant="canvas" onOpenShortcuts={() => setShortcutsOpen(true)} />
+                    <CanvasAgentButton />
+                    <div className="hidden @min-[270px]:contents"><UserStatusActions variant="canvas" onOpenShortcuts={() => setShortcutsOpen(true)} /></div>
                 </div>
             </div>
             <Modal title={t("canvas.shortcuts")} open={shortcutsOpen} onCancel={() => setShortcutsOpen(false)} footer={null} centered>
@@ -226,17 +223,29 @@ function MenuLabel({ text, shortcut }: { text: string; shortcut: string }) {
     );
 }
 
-function CompactAgentStatus({ status, onClick }: { status: { connected: boolean; enabled: boolean; activity: string }; onClick: () => void }) {
-    const colorTheme = useThemeStore((state) => state.theme);
-    const theme = canvasThemes[colorTheme];
+function CanvasAgentButton() {
+    const { id } = useParams();
     const { t } = useTranslation();
-    const label = status.connected ? t("canvas.agentConnected") : status.enabled ? t("canvas.agentConnecting", { activity: status.activity || t("canvas.connecting") }) : t("canvas.agentDisconnected");
-    const dotColor = status.connected ? "#22c55e" : status.enabled ? "#f59e0b" : theme.node.muted;
+    const theme = canvasThemes[useThemeStore((state) => state.theme)];
+    const open = useAgentStore((state) => state.panelOpen);
+    const running = useCanvasBatchStore((state) => id && state.projects[id]?.running);
+    const count = useCanvasBatchStore((state) => id ? state.projects[id]?.tasks.filter((task) => task.status === "pending" || task.status === "running").length : 0);
+    const label = open ? t("agent.panel.collapseLabel") : t("canvas.openAgent");
+    const toggle = () => {
+        const agent = useAgentStore.getState();
+        if (!agent.panelMounted && !agent.enabled) agent.setAgentState({ activeTab: "batch" });
+        agent.togglePanel();
+    };
     return (
-        <button type="button" className="flex h-8 items-center gap-1.5 text-xs transition hover:opacity-75" style={{ color: status.connected ? "#16a34a" : status.enabled ? "#d97706" : theme.node.muted }} onClick={onClick} title={t("canvas.openAgent")}>
-            <span className="size-2 rounded-full" style={{ background: dotColor }} />
-            <span className="max-w-[140px] truncate">{label}</span>
-        </button>
+        <Tooltip title={label}>
+            <button type="button" aria-label={label} aria-pressed={open} onClick={toggle}
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2 text-xs font-medium transition hover:bg-black/5 dark:hover:bg-white/10"
+                style={{ color: theme.node.text, backgroundColor: open ? theme.toolbar.activeBg : undefined }}>
+                {running ? <Loader2 className="size-4 animate-spin" /> : <Bot className="size-4" />}
+                <span className="hidden @min-[360px]:inline">Agent</span>
+                {count ? <span className="hidden tabular-nums @min-[360px]:inline" style={{ color: theme.node.muted }}>{count}</span> : null}
+            </button>
+        </Tooltip>
     );
 }
 

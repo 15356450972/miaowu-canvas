@@ -14,6 +14,7 @@ import { parseVideoReverseResult, type VideoReverseShot } from "@/services/api/v
 import { cacheVideoReverseFile, desktopVideoReverseCacheUrl, isDesktop } from "@/services/desktop";
 import type { DesktopMcpCallPayload } from "@/services/desktop-drag";
 import { getMediaBlob, resolveMediaUrl, uploadMediaFile } from "@/services/file-storage";
+import { addCanvasVideoTasks } from "@/stores/canvas/use-canvas-batch-store";
 import { useCanvasStore, type CanvasProject } from "@/stores/canvas/use-canvas-store";
 import {
     createEmptyAsset,
@@ -695,6 +696,9 @@ async function handleRpc(method: string, params: RpcParams): Promise<unknown> {
             if (params.open !== false) await router.navigate(`/canvas/${id}`);
             return serializeCanvasProject(resolveCanvasProject(id));
         }
+
+        case "canvas_add_video_tasks":
+            return addCanvasVideoTasks(params);
 
         case "canvas_apply_ops": {
             const project = resolveCanvasProject(params.projectId);

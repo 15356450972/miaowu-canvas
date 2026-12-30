@@ -111,6 +111,7 @@ default_tools_approval_mode = "approve"
 
 - `canvas_get_state`
 - `canvas_get_selection`
+- `canvas_add_video_tasks` 使用当前画布的 `projectId` 和分镜文本 `text` 追加待生成视频任务。可用返回的 `nodeIds` 查询 `generation_get_status`，在画布的 Agent 任务面板确认生成。
 - `canvas_export_snapshot`
 - `canvas_apply_ops`
 - `canvas_create_text_node`

@@ -1359,7 +1359,7 @@ export function LocalAgentPanel({ embedded, headless, autoConnect, onCollapse }:
                 }
             />
 
-            {activeTab === "setup" ? (
+            {activeTab === "setup" || (activeTab === "chat" && !enabled && !connected && !activeThreadId) ? (
                 <AgentConnectView
                     theme={theme}
                     url={url}
