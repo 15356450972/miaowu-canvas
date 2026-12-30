@@ -40,7 +40,7 @@ export function canvasVideoOptions(config: AiConfig, api?: ModelPricing["video_a
     const next = durations.length ? nearestValue(seconds, durations) : seconds;
     if (String(next) !== config.videoSeconds) adjustments.push(`${config.videoSeconds} 秒 → ${next} 秒`);
     return {
-        durations, newtake, custom, frames: !newtake && (custom || request.apiFormat === "gemini"),
+        durations, newtake, custom,
         sizes, ratios: api?.ratios,
         notice: adjustments.length ? `已按模型调整为可用参数（${adjustments.join("，")}）` : "",
         settings: {

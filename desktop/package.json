@@ -1,7 +1,7 @@
 {
     "name": "miaowu-drama-desktop",
     "productName": "喵呜漫剧",
-    "version": "0.18.2-rc.3",
+    "version": "0.18.2-rc.5",
     "description": "Canvas Studio 桌面壳：用固定的 app://canvas-studio 地址加载前端构建产物。",
     "private": true,
     "type": "module",
@@ -24,6 +24,7 @@
         "appId": "studio.canvas.desktop",
         "files": [
             "main.js",
+            "updates.js",
             "preload.cjs",
             "image-folder.js",
             "mcp-bridge.js",
@@ -40,11 +41,22 @@
             }
         ],
         "mac": {
-            "category": "public.app-category.graphics-design"
+            "category": "public.app-category.graphics-design",
+            "artifactName": "Miaowu-Drama-${version}-macOS-${arch}.${ext}"
+        },
+        "win": {
+            "artifactName": "Miaowu-Drama-${version}-Windows-${arch}.${ext}",
+            "publish": {
+                "provider": "generic",
+                "url": "https://github.com/15356450972/miaowu-canvas/releases/latest/download/",
+                "channel": "latest"
+            }
         }
     },
     "dependencies": {
         "@modelcontextprotocol/sdk": "^1.32.2",
+        "electron-updater": "^6.8.11",
+        "semver": "^7.8.6",
         "zod": "^4.6.7"
     }
 }

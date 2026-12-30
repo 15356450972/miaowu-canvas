@@ -10,6 +10,7 @@ import { ConfigLocalProxy } from "@/components/layout/config-local-proxy";
 import { ConfigLocalStorage } from "@/components/layout/config-local-storage";
 import { ConfigMcpConnect } from "@/components/layout/config-mcp-connect";
 import { ConfigPublicUpload } from "@/components/layout/config-public-upload";
+import { VersionReleaseModal } from "@/components/layout/version-release-modal";
 import type { AppLocale } from "@/i18n";
 import { exportAppConfig, importAppConfig } from "@/services/config-file";
 import { syncAppDataToWebdav, type AppSyncDomainKey, type AppSyncProgressEvent } from "@/services/app-sync";
@@ -55,7 +56,7 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
     const [activeTab, setActiveTab] = useState<ConfigTabKey>(initialTab);
     const [editingChannelId, setEditingChannelId] = useState("");
     const [testingWebdav, setTestingWebdav] = useState(false);
-    const [syncingWebdav, setSyncingWebdav] = useState(false);
+    const syncingWebdav = useConfigStore((state) => state.syncingWebdav);
     const [webdavSyncStatus, setWebdavSyncStatus] = useState("");
     const [webdavDomainProgress, setWebdavDomainProgress] = useState(createWebdavDomainProgress);
     const config = useConfigStore((state) => state.config);
@@ -158,7 +159,7 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
             message.error(t("config.webdav.missingUrl"));
             return;
         }
-        setSyncingWebdav(true);
+        useConfigStore.setState({ syncingWebdav: true });
         setWebdavDomainProgress(createWebdavDomainProgress());
         setWebdavSyncStatus(t("config.webdav.preparing"));
         try {
@@ -169,7 +170,7 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
             setWebdavSyncStatus(error instanceof Error ? error.message : t("config.webdav.failed"));
             message.error(error instanceof Error ? error.message : t("config.webdav.failed"));
         } finally {
-            setSyncingWebdav(false);
+            useConfigStore.setState({ syncingWebdav: false });
         }
     };
 
@@ -346,7 +347,7 @@ export function AppConfigPanel({ showDoneButton = false, initialTab = "channels"
     );
 }
 
-export function AppConfigModal() {
+export function AppConfigModal({ showUpdates }: { showUpdates: boolean }) {
     const { t } = useTranslation();
     const isConfigOpen = useConfigStore((state) => state.isConfigOpen);
     const configTab = useConfigStore((state) => state.configTab);
@@ -355,7 +356,10 @@ export function AppConfigModal() {
         <Modal
             title={
                 <div>
-                    <div className="text-lg font-semibold">{t("config.title")}</div>
+                    <div className="mr-9 flex items-center justify-between gap-3">
+                        <span className="text-lg font-semibold">{t("config.title")}</span>
+                        {showUpdates && <VersionReleaseModal settings />}
+                    </div>
                     <div className="mt-1 text-xs font-normal text-stone-500">{t("config.modalDescription")}</div>
                 </div>
             }

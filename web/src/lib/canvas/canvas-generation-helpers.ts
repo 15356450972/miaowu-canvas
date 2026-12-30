@@ -1,4 +1,4 @@
-import { defaultConfig, resolveModelForCapability, resolveModelRequestConfig, resolveModelScript, type AiConfig } from "@/stores/use-config-store";
+import { defaultConfig, resolveModelForCapability, resolveModelScript, type AiConfig } from "@/stores/use-config-store";
 import i18n from "@/i18n";
 import { computeVideoSize, inferVideoRatio } from "@/lib/media-size";
 import { fetchMiaowuTaskBlob } from "@/services/api/image";
@@ -70,15 +70,17 @@ export async function resolveMetadataReferences(metadata: CanvasNodeMetadata, no
         metadata.references.map(async (url, index) => {
             const node = nodes.find((item) => item.metadata?.content === url || item.metadata?.storageKey === url || item.metadata?.images?.some((image) => image.content === url || image.storageKey === url));
             if (node?.metadata) {
+                const image = node.metadata.images?.find((item) => item.content === url || item.storageKey === url);
+                const source = image ?? node.metadata;
                 return {
-                    id: node.id,
+                    id: image?.id ?? node.id,
                     name: `reference-${index}.png`,
-                    type: node.metadata.mimeType || "image/png",
-                    dataUrl: node.metadata.content || url,
-                    url: node.metadata.publicUrl,
-                    publicUrl: node.metadata.publicUrl,
-                    storageKey: node.metadata.storageKey,
-                    taskId: canvasNodeTaskId(node),
+                    type: source.mimeType || "image/png",
+                    dataUrl: source.content || url,
+                    url: source.publicUrl,
+                    publicUrl: source.publicUrl,
+                    storageKey: source.storageKey,
+                    taskId: image ? image.taskId : canvasNodeTaskId(node),
                 } satisfies ReferenceImage;
             }
             const dataUrl = url.startsWith("image:") ? await resolveImageUrl(url, "") : url;
@@ -169,7 +171,6 @@ export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | u
     const vquality = node?.metadata?.vquality || config.vquality || defaultConfig.vquality;
     const standardVideo = mode === "video" && !resolveModelScript(config, model);
     const ratio = standardVideo ? inferVideoRatio(size) : "";
-    const referenceOnly = mode === "video" && (node?.type === CanvasNodeType.Video || (standardVideo && resolveModelRequestConfig(config, model).apiFormat !== "gemini"));
     return {
         ...config,
         model,
@@ -181,7 +182,7 @@ export function buildGenerationConfig(config: AiConfig, node: CanvasNodeData | u
         vquality,
         videoGenerateAudio: node?.metadata?.generateAudio || config.videoGenerateAudio || defaultConfig.videoGenerateAudio,
         videoWatermark: node?.metadata?.watermark || config.videoWatermark || defaultConfig.videoWatermark,
-        videoMode: referenceOnly ? "reference" : node?.metadata?.videoMode || config.videoMode || defaultConfig.videoMode,
+        videoMode: "reference",
         audioVoice: node?.metadata?.audioVoice || config.audioVoice || defaultConfig.audioVoice,
         audioFormat: node?.metadata?.audioFormat || config.audioFormat || defaultConfig.audioFormat,
         audioSpeed: node?.metadata?.audioSpeed || config.audioSpeed || defaultConfig.audioSpeed,

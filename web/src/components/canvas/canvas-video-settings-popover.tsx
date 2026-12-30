@@ -10,7 +10,8 @@ import { useThemeStore } from "@/stores/use-theme-store";
 import type { AiConfig } from "@/stores/use-config-store";
 
 type CanvasVideoSettingsPopoverProps = {
-    options?: CanvasVideoOptions;
+    /** 画布加载模型规格时传 null，其他页面省略此项。 */
+    options?: CanvasVideoOptions | null;
     config: AiConfig;
     onConfigChange: (key: keyof AiConfig, value: string) => void;
     buttonClassName?: string;
@@ -52,6 +53,7 @@ export function CanvasVideoSettingsPopover({ options, config, onConfigChange, bu
         };
     }, [open]);
 
+    if (options === null) return <span className="px-2 text-xs" style={{ color: theme.node.muted }}>读取模型规格中</span>;
     if (options?.newtake && compactSummary) return <span className="px-2 text-xs" style={{ color: theme.node.muted }}>规格由模型决定</span>;
     const summary = options?.newtake ? "模型默认" : compactSummary
         ? `${videoSizeLabel(config.size)} · ${videoResolutionLabel(config.vquality)}`
@@ -65,7 +67,7 @@ export function CanvasVideoSettingsPopover({ options, config, onConfigChange, bu
                     <span className="inline-flex min-w-0 items-center gap-1 truncate">
                         <span className="truncate">
                             {summary}
-                            {!compactSummary && ` · ${secondsLabel || videoSecondsLabel(config.videoSeconds)} · ${videoModeLabel(options && !options.frames ? "reference" : config.videoMode)}`}
+                            {!compactSummary && ` · ${secondsLabel || videoSecondsLabel(config.videoSeconds)} · ${videoModeLabel(options ? "reference" : config.videoMode)}`}
                         </span>
                         {compactSummary ? <ChevronDown className="size-3 shrink-0 opacity-55" /> : null}
                     </span>

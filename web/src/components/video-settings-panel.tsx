@@ -121,7 +121,7 @@ export function VideoSettingsPanel({ options, config, onConfigChange, theme, sho
                         <VideoSecondsControl durations={options?.durations} seconds={seconds} onChange={(value) => onConfigChange("videoSeconds", value)} />
                     </SettingGroup>
                 )}
-                {!compact && (!options || options.frames) && (
+                {!compact && !options && (
                     <SettingGroup title={t("settingsPanels.video.mode")}>
                         <div className="grid grid-cols-2 gap-1.5">
                             {videoModeOptions.map((item) => (

@@ -3,6 +3,16 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("canvasDesktop", {
+    updates: {
+        getState: () => ipcRenderer.invoke("updates:state"),
+        check: () => ipcRenderer.invoke("updates:check"),
+        install: () => ipcRenderer.invoke("updates:install"),
+        subscribe: (handler) => {
+            const listener = (_event, state) => handler(state);
+            ipcRenderer.on("updates:changed", listener);
+            return () => ipcRenderer.removeListener("updates:changed", listener);
+        },
+    },
     // 渲染进程负责把媒体取成 ArrayBuffer，主进程落盘后立刻开始拖拽。
     dragFile: (name, buffer) => ipcRenderer.send("canvas:drag-file", { name, buffer }),
     notifyMcpReady: () => ipcRenderer.send("mcp:ready"),

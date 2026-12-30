@@ -15,6 +15,7 @@ export type DesktopMcpReplyPayload = {
 };
 
 type DesktopDragBridge = {
+    updates?: import("@/services/desktop-updates").UpdateBridge;
     dragFile: (name: string, buffer: ArrayBuffer) => void;
     notifyMcpReady?: () => void;
     onMcpCall?: (handler: (payload: DesktopMcpCallPayload) => void) => () => void;

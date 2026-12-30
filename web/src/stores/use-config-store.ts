@@ -204,6 +204,7 @@ type ConfigStore = {
     publicUpload: PublicUploadConfig;
     configVersion: number;
     isConfigOpen: boolean;
+    syncingWebdav: boolean;
     configTab: ConfigTabKey;
     shouldPromptContinue: boolean;
     updateConfig: <K extends keyof AiConfig>(key: K, value: AiConfig[K]) => void;
@@ -281,6 +282,7 @@ export const useConfigStore = create<ConfigStore>()(
             publicUpload: defaultPublicUploadConfig,
             configVersion: CONFIG_VERSION,
             isConfigOpen: false,
+            syncingWebdav: false,
             configTab: "channels",
             shouldPromptContinue: false,
             updateConfig: (key, value) =>

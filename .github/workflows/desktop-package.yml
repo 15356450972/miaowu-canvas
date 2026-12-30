@@ -2,6 +2,11 @@ name: 喵呜漫剧桌面端打包
 
 on:
   workflow_dispatch:
+    inputs:
+      draft_release:
+        description: 从 main 创建桌面正式版草稿，核对后在 Releases 手动发布
+        type: boolean
+        default: false
   # 在开发分支修改打包流程时试打包，合入 main 后按需手动运行。
   push:
     branches-ignore: [main]
@@ -9,6 +14,9 @@ on:
       - .github/workflows/desktop-package.yml
       - desktop/build-mcp.mjs
       - desktop/mcp-server.js
+      - desktop/updates.js
+      - desktop/updates.test.js
+      - desktop/package.json
       - desktop/package-lock.json
       - web/package-lock.json
 
@@ -46,6 +54,7 @@ jobs:
         run: node web/scripts/guard-publish.cjs
       - run: npm ci --prefix web --legacy-peer-deps
       - run: npm ci --prefix desktop
+      - run: node --test desktop/updates.test.js
       - name: 构建前端、MCP 和安装包
         working-directory: desktop
         run: npm run dist -- ${{ matrix.args }} --publish never
@@ -55,9 +64,68 @@ jobs:
           test -s web/dist/index.html
           test -s desktop/mcp-dist/mcp-server.cjs
           node desktop/mcp-dist/mcp-server.cjs < /dev/null
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            test -s desktop/dist/latest.yml
+            test -s desktop/dist/win-unpacked/resources/app-update.yml
+            resources=desktop/dist/win-unpacked/resources
+          else
+            resources="desktop/dist/mac-arm64/喵呜漫剧.app/Contents/Resources"
+          fi
+          desktop/node_modules/.bin/asar extract "$resources/app.asar" desktop/dist/checked-app
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            cp desktop/dist/latest.yml "$resources/app-update.yml" desktop/dist/checked-app/
+          fi
+          node web/scripts/guard-publish.cjs --files desktop/dist/checked-app "$resources/web" "$resources/mcp"
       - uses: actions/upload-artifact@v7
         with:
           name: miaowu-${{ matrix.platform }}
-          path: desktop/dist/*.${{ matrix.extension }}
+          path: |
+            desktop/dist/*.${{ matrix.extension }}
+            desktop/dist/latest.yml
           if-no-files-found: error
           compression-level: 0
+
+  draft:
+    if: github.event_name == 'workflow_dispatch' && inputs.draft_release && github.ref == 'refs/heads/main'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: miaowu-*
+          merge-multiple: true
+          path: release
+      - name: 校验正式版和更新文件
+        run: |
+          node web/scripts/guard-publish.cjs
+          version=$(cat VERSION)
+          [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$version" = "v$(node -p 'require("./desktop/package.json").version')"
+          awk -v version="$version" '/^## / {if (found) exit; found=($2==version); next} found && /^\+ /' CHANGELOG.md > notes.md
+          test -s notes.md
+          cd release
+          exe="Miaowu-Drama-${version#v}-Windows-x64.exe"
+          dmg="Miaowu-Drama-${version#v}-macOS-arm64.dmg"
+          test -s "$exe"
+          test -s "$dmg"
+          ruby -ryaml -rdigest -e '
+            manifest = YAML.safe_load(File.read("latest.yml"), permitted_classes: [Time])
+            version, exe = ARGV
+            files = manifest.fetch("files")
+            abort "更新清单版本或文件不符" unless manifest["version"] == version && files.size == 1 && files.first["url"] == exe && !manifest["packages"]
+            abort "Windows 安装包校验失败" unless files.first["sha512"] == Digest::SHA512.file(exe).base64digest
+          ' "${version#v}" "$exe"
+          sha256sum "$exe" "$dmg" latest.yml > SHA256SUMS.txt
+      - name: 创建草稿
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(cat VERSION)
+          gh release create "desktop-$version" --draft --target "$GITHUB_SHA" --title "喵呜漫剧 $version" --notes-file notes.md \
+            "release/Miaowu-Drama-${version#v}-Windows-x64.exe" "release/Miaowu-Drama-${version#v}-macOS-arm64.dmg" release/latest.yml release/SHA256SUMS.txt

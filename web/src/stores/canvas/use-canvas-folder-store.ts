@@ -65,6 +65,11 @@ export function saveCanvasProjectsToFolder(projects: CanvasProject[]) {
     });
 }
 
+export async function flushCanvasFolder() {
+    while (running) await running;
+    if (useCanvasFolderStore.getState().status === "error") throw new Error("画布文件夹保存失败，请检查后再安装");
+}
+
 export const useCanvasFolderStore = create<CanvasFolderStore>()((set) => ({
     status: supportsCanvasFolder() ? "off" : "unsupported",
     folderName: "",

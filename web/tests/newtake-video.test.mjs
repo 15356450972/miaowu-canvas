@@ -191,14 +191,15 @@ test("画布按渠道确认的时长与清晰度原样提交，其他视频请�
     assert.equal(calls[1][2].seconds, 30);
 });
 
+function load(path, dependencies = {}) {
+    const source = readFileSync(new URL(path, import.meta.url), "utf8");
+    const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+    const exports = {};
+    vm.runInNewContext(code, { exports, require: (name) => dependencies[name] });
+    return exports;
+}
+
 function canvasOptions() {
-    const load = (path, dependencies) => {
-        const source = readFileSync(new URL(path, import.meta.url), "utf8");
-        const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-        const exports = {};
-        vm.runInNewContext(code, { exports, require: (name) => dependencies[name] });
-        return exports;
-    };
     return load("../src/lib/canvas/canvas-video-options.ts", {
         "@/lib/media-size": load("../src/lib/media-size.ts", {}),
         "@/stores/use-config-store": {
@@ -215,11 +216,45 @@ test("切换到 Newtake 自动调整秒数，其他渠道缺少规格时使用�
     const next = videoOptions({ ...config, videoSeconds: "27" });
     assert.equal(next.settings.videoSeconds, "20");
     assert.match(next.notice, /27 秒 → 20 秒/);
-    assert.equal(next.frames, false);
     const ordinary = videoOptions({ ...config, model: "test", videoSeconds: "27" });
     assert.equal(ordinary.durations[0], 4);
     assert.equal(ordinary.durations.at(-1), 30);
     assert.equal(ordinary.notice, "");
+});
+
+test("画布视频与配置节点统一全能参考，模型支持的时长不受旧快捷菜单限制", () => {
+    const { buildGenerationConfig } = load("../src/lib/canvas/canvas-generation-helpers.ts", {
+        "@/types/canvas": load("../src/types/canvas.ts"),
+        "@/lib/media-size": load("../src/lib/media-size.ts"),
+        "@/stores/use-config-store": {
+            defaultConfig: config,
+            resolveModelForCapability: (value) => value.model,
+            resolveModelScript: (value) => value.script,
+            resolveModelRequestConfig: (value) => value,
+        },
+    });
+    const api = { sizes: ["1080p"], seconds_min: 5, seconds_max: 30 };
+    for (const type of ["video", "config"]) {
+        for (const channel of [{ apiFormat: "openai" }, { apiFormat: "gemini" }, { script: "custom" }]) {
+            const request = buildGenerationConfig({ ...config, ...channel, model: "test", videoSeconds: "6", videoMode: "frames" }, { type, metadata: { videoMode: "frames" } }, "video");
+            assert.equal(request.videoMode, "reference");
+            const options = videoOptions(request, api);
+            assert.equal(options.settings.videoSeconds, "6");
+            assert.deepEqual(Array.from(options.durations), Array.from({ length: 26 }, (_, i) => i + 5));
+            assert.equal(videoOptions({ ...request, videoSeconds: "27" }, api).settings.videoSeconds, "27");
+        }
+    }
+});
+
+test("切换批量图片主图后，重试仍引用原图和原任务", async () => {
+    const { resolveMetadataReferences } = load("../src/lib/canvas/canvas-generation-helpers.ts");
+    const images = ["A", "B"].map((id) => ({ id, storageKey: "image:" + id, content: "blob:" + id, taskId: "task-" + id }));
+    const [ref] = await resolveMetadataReferences({ generationType: "edit", references: ["image:A"] }, [
+        { id: "ref", metadata: { ...images[1], images, primaryImageId: "B", imageTaskId: "task-B" } },
+    ]);
+    assert.equal(ref.dataUrl, "blob:A");
+    assert.equal(ref.storageKey, "image:A");
+    assert.equal(ref.taskId, "task-A");
 });
 
 test("先匹配清晰度，再按对应时长范围和固定档位选择最近值", () => {

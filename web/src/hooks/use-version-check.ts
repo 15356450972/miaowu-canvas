@@ -1,92 +1,55 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { App } from "antd";
-import { useTranslation } from "react-i18next";
-import { APP_VERSION } from "@/constant/env";
-import { parseChangelog, type ReleaseInfo } from "@/lib/release";
+import { prepareDesktopUpdate, type UpdateState } from "@/services/desktop-updates";
 
-const latestVersionUrl = "https://raw.githubusercontent.com/15356450972/canvas-studio/main/VERSION";
-const latestChangelogUrl = "https://raw.githubusercontent.com/15356450972/canvas-studio/main/CHANGELOG.md";
-
-function readLocalReleases(): ReleaseInfo[] {
-    return __APP_RELEASES__ || [];
-}
-
-function toVersionParts(version: string) {
-    const match = version.trim().match(/^v?(\d+)\.(\d+)\.(\d+)/);
-    return match ? match.slice(1).map(Number) : null;
-}
-
-function isNewerVersion(latestVersion: string, currentVersion: string) {
-    const latest = toVersionParts(latestVersion);
-    const current = toVersionParts(currentVersion);
-    if (!latest || !current) return false;
-    return latest.some((value, index) => value > current[index] && latest.slice(0, index).every((part, prevIndex) => part === current[prevIndex]));
-}
+let dismissed: string | undefined;
 
 export function useVersionCheck() {
-    const { t } = useTranslation();
-    const currentVersion = APP_VERSION;
     const { message } = App.useApp();
-    const localReleases = useMemo(readLocalReleases, []);
-    const [latestVersion, setLatestVersion] = useState(currentVersion);
-    const [releases, setReleases] = useState<ReleaseInfo[]>(localReleases);
-    const [checking, setChecking] = useState(false);
+    const bridge = window.canvasDesktop?.updates;
+    const [state, setState] = useState<UpdateState | null>(null);
     const [open, setOpen] = useState(false);
-    const hasNewVersion = isNewerVersion(latestVersion, currentVersion);
-
-    const checkLatestVersion = useCallback(async () => {
-        try {
-            const response = await fetch(latestVersionUrl);
-            if (!response.ok) return false;
-            const version = await response.text();
-            setLatestVersion(version.trim() || currentVersion);
-            return true;
-        } catch {
-            return false;
-        }
-    }, [currentVersion]);
-
-    const checkLatestRelease = useCallback(
-        async (showMessage = false) => {
-            setChecking(true);
-            try {
-                const [versionResponse, changelogResponse] = await Promise.all([fetch(latestVersionUrl), fetch(latestChangelogUrl)]);
-                if (!versionResponse.ok) throw new Error(t("version.readFailed"));
-                if (!changelogResponse.ok) throw new Error(t("version.changelogFailed"));
-                const [version, changelog] = await Promise.all([versionResponse.text(), changelogResponse.text()]);
-                setLatestVersion(version.trim() || currentVersion);
-                if (changelog.trim()) setReleases(parseChangelog(changelog));
-                if (showMessage) message.success(t("version.updated"));
-                return true;
-            } catch {
-                setLatestVersion(currentVersion);
-                setReleases(localReleases);
-                if (showMessage) message.error(t("version.updateFailed"));
-                return false;
-            } finally {
-                setChecking(false);
-            }
-        },
-        [currentVersion, localReleases, message, t],
-    );
+    const [saving, setSaving] = useState(false);
 
     useEffect(() => {
-        void checkLatestVersion();
-    }, [checkLatestVersion]);
+        if (!bridge) return;
+        let active = true;
+        let received = false;
+        const unsubscribe = bridge.subscribe((next) => {
+            received = true;
+            setState(next);
+        });
+        void bridge.getState().then((next) => {
+            if (active && !received) setState(next);
+        }).catch(() => { /* Older desktop builds may lack the update service. */ });
+        return () => { active = false; unsubscribe(); };
+    }, [bridge]);
 
-    const openReleaseModal = useCallback(() => {
+    useEffect(() => {
+        if (state?.status === "ready" && state.version !== dismissed) setOpen(true);
+    }, [state]);
+
+    const check = useCallback(() => {
         setOpen(true);
-        void checkLatestRelease();
-    }, [checkLatestRelease]);
+        void bridge?.check().catch(() => message.error("检查更新失败，请稍后重试"));
+    }, [bridge, message]);
 
-    return {
-        open,
-        setOpen,
-        openReleaseModal,
-        latestVersion,
-        releases,
-        checking,
-        hasNewVersion,
-        checkLatestRelease,
+    const install = async () => {
+        if (!bridge || saving || state?.status !== "ready") return;
+        setSaving(true);
+        try {
+            await prepareDesktopUpdate();
+            await bridge.install();
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "暂时无法安装更新");
+        } finally {
+            setSaving(false);
+        }
     };
+
+    const close = () => {
+        if (state?.status === "ready") dismissed = state.version;
+        setOpen(false);
+    };
+    return { state, open, close, show: () => setOpen(true), check, install, saving };
 }

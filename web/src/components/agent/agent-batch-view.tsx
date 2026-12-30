@@ -150,7 +150,7 @@ export function AgentBatchView() {
                     <div className="text-xs font-medium">生成参数 · 导入后仍可修改</div>
                     <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_148px] items-center gap-2">
                         <ModelPicker className="canvas-compact-control h-10" config={config} value={config.model} capability="video" fullWidth onChange={(model) => changeSettings({ model })} onMissingConfig={() => openConfigDialog(true)} />
-                        <CanvasVideoSettingsPopover options={videoOptions && { ...videoOptions, frames: false }} key={projectId} config={config} placement="bottomRight" secondsLabel={secondsSource === "shot" ? "分镜时长" : undefined} buttonClassName="canvas-compact-control !h-10 !w-full !justify-start !rounded-lg !px-2" onConfigChange={(key, value) => changeSettings({ [key]: value })} />
+                        <CanvasVideoSettingsPopover options={videoOptions} key={projectId} config={config} placement="bottomRight" secondsLabel={secondsSource === "shot" ? "分镜时长" : undefined} buttonClassName="canvas-compact-control !h-10 !w-full !justify-start !rounded-lg !px-2" onConfigChange={(key, value) => changeSettings({ [key]: value })} />
                     </div>
                     <div className="flex items-center justify-between gap-2 text-sm">
                         <span style={{ color: theme.node.muted }}>分镜时长</span>

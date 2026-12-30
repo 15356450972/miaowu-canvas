@@ -6,6 +6,7 @@ import { useTranslation } from "react-i18next";
 
 import { navigationTools, type NavigationToolSlug } from "@/constant/navigation-tools";
 import { AppConfigModal } from "@/components/layout/app-config-modal";
+import { VersionReleaseModal } from "@/components/layout/version-release-modal";
 import { MobileNavDrawer } from "@/components/layout/mobile-nav-drawer";
 import { cn } from "@/lib/utils";
 import { useConfigStore } from "@/stores/use-config-store";
@@ -31,6 +32,7 @@ export function AppTopNav() {
     const theme = useThemeStore((state) => state.theme);
     const setTheme = useThemeStore((state) => state.setTheme);
     const openConfigDialog = useConfigStore((state) => state.openConfigDialog);
+    const configOpen = useConfigStore((state) => state.isConfigOpen);
 
     // 仅在进入具体项目工作台（/comic-drama/:id、/video-reverse/:id 或 /canvas/:id）时隐藏全局顶栏，主页（/）与列表页保持一致单行顶栏
     const hideHeader =
@@ -85,6 +87,7 @@ export function AppTopNav() {
                     </nav>
 
                     <div className="flex shrink-0 items-center gap-1">
+                        {pathname !== "/config" && !configOpen && <VersionReleaseModal />}
                         <Tooltip title="模型与渠道配置">
                             <Button
                                 size="small"
@@ -112,7 +115,7 @@ export function AppTopNav() {
             ) : null}
 
             <MobileNavDrawer open={mobileNavOpen} activeToolSlug={activeToolSlug} onClose={() => setMobileNavOpen(false)} />
-            <AppConfigModal />
+            <AppConfigModal showUpdates={configOpen && !hideHeader && pathname !== "/config"} />
         </>
     );
 }

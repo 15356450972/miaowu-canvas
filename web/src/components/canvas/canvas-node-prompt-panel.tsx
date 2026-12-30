@@ -226,6 +226,7 @@ export function CanvasNodePromptPanel({
                             />
                             <Dropdown
                                 trigger={["click"]}
+                                disabled={!durations.length}
                                 placement="topRight"
                                 popupRender={(menu) => (
                                     <div className="rounded-xl border border-border bg-popover p-2 text-popover-foreground shadow-lg" data-canvas-no-zoom>

@@ -15,7 +15,7 @@ export function useCanvasModelPricing(config: AiConfig, mode: ModelCapability, h
         enabled: visual && config.channels.some((channel) => isBuiltInChannel(channel) && channel.models.some((model) => model.capability === mode)),
     });
     const name = pricedModel(config, config.model);
-    const videoOptions = mode === "video" && !(name && isLoading) ? canvasVideoOptions(config, name ? data?.get(name)?.video_api : undefined) : undefined;
+    const videoOptions = mode === "video" && !(name && isLoading) ? canvasVideoOptions(config, name ? data?.get(name)?.video_api : undefined) : null;
     useEffect(() => {
         if (!videoOptions?.notice || !onAdjust) return;
         onAdjust(videoOptions.settings);

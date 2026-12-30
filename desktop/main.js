@@ -8,6 +8,8 @@ import { pathToFileURL } from "node:url";
 
 import { handleImageFolder } from "./image-folder.js";
 import { handleMcpInfo, startMcpBridge } from "./mcp-bridge.js";
+import { createUpdates } from "./updates.js";
+import updater from "electron-updater";
 
 let mcpBridge = null;
 
@@ -261,6 +263,43 @@ function openExternal(url) {
     if (/^(https?|mailto):/i.test(url)) void shell.openExternal(url);
 }
 
+function startUpdates() {
+    if (!app.isPackaged || !["win32", "darwin"].includes(process.platform)) {
+        ipcMain.handle("updates:state", () => null);
+        return;
+    }
+    const updates = createUpdates({
+        current: app.getVersion(),
+        platform: process.platform,
+        arch: process.arch,
+        directory: join(app.getPath("userData"), "updates"),
+        fetch: (url, options) => net.fetch(url, options),
+        createWindowsUpdater: (options) => new updater.NsisUpdater(options),
+        openDmg: async (path) => {
+            const error = await shell.openPath(path);
+            if (error) throw new Error(error);
+            app.quit();
+        },
+        notify: (state) => {
+            for (const win of BrowserWindow.getAllWindows()) {
+                if (win.webContents.getURL().startsWith(`${ORIGIN}/`)) win.webContents.send("updates:changed", state);
+            }
+        },
+    });
+    const handle = (action, run) => ipcMain.handle(`updates:${action}`, (event) => {
+        const frame = event.senderFrame;
+        if (!frame || frame !== event.sender.mainFrame || !frame.url.startsWith(`${ORIGIN}/`)) throw new Error("无效的更新请求");
+        if (action === "install" && !["/", "/config", "/canvas", "/comic-drama", "/video-reverse", "/assets"].includes(new URL(frame.url).pathname)) {
+            throw new Error("请先返回首页再安装更新");
+        }
+        return run();
+    });
+    handle("state", updates.getState);
+    handle("check", updates.check);
+    handle("install", updates.install);
+    void updates.check();
+}
+
 function createWindow() {
     const window = new BrowserWindow({ width: 1440, height: 900, minWidth: 960, minHeight: 600, backgroundColor: "#f5faf8", title: "喵呜漫剧", webPreferences: { preload: join(import.meta.dirname, "preload.cjs") } });
     window.on("closed", () => log("[window-closed]"));
@@ -307,6 +346,7 @@ if (!app.requestSingleInstanceLock()) {
         protocol.handle("app", handle);
         if (devMode) devServerUrl = await startDevServer();
         mcpBridge = await startMcpBridge({ ensureWindow: createWindow, log });
+        startUpdates();
         createWindow();
         app.on("activate", () => {
             if (!BrowserWindow.getAllWindows().length) createWindow();

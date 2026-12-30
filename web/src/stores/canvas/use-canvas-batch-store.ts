@@ -81,6 +81,8 @@ const batchStorage = createProtectedStorage<CanvasBatchStore>(BATCH_STORE_KEY, {
     },
 });
 
+export const flushCanvasBatchStorage = () => batchStorage.flush();
+
 export const useCanvasBatchStore = create<CanvasBatchStore>()(persist((set, get) => {
     // Only live page-owned generations are watched; persistence never restarts a paid request.
     const executions = new Map<string, Map<string, object>>();
